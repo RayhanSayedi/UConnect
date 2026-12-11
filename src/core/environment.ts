@@ -6,10 +6,12 @@ import { UConnectConfig } from './config';
 import { getPlatform, PlatformInfo } from '../platform/paths';
 import { findUprojectFiles, parseUproject, projectNameFromUproject, isUprojectFile } from '../unreal/uproject';
 import { discoverEngines, defaultEngineSearchRoots, isEngineRoot, resolveUbtLauncher, resolveBundledCompiler, resolveProjectGenerator } from '../unreal/engine';
+import { getEngineAdapter } from '../unreal/adapter';
 import { discoverBuildTargets } from '../unreal/targets';
 import { detectClangd } from '../clangd/discovery';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
 import { syncManagedDb } from '../compdb/managed';
+import { isCompileDbStale } from '../compdb/staleness';
 import { Logger } from './logger';
 
 const log = new Logger('env');
@@ -175,14 +177,22 @@ export async function buildEnvSnapshot(
   const { engine, issues: engineIssues } = resolveEngineForProject(project, engines, selectedPath);
   issues.push(...engineIssues);
 
-  // UBT / generator / compiler resolution for the chosen engine
+  // UBT / generator / compiler resolution for the chosen engine (via adapter)
   let ubtPath: string | null = null;
   let generatorPath: string | null = null;
   let bundledCompiler: string | null = null;
   if (engine) {
-    ubtPath = resolveUbtLauncher(engine.rootPath, workspace.platform);
-    generatorPath = resolveProjectGenerator(engine.rootPath, workspace.platform);
-    bundledCompiler = resolveBundledCompiler(engine.rootPath, workspace.platform);
+    const adapter = getEngineAdapter(engine);
+    if (adapter) {
+      ubtPath = adapter.ubtLauncherPath(engine);
+      generatorPath = adapter.projectGeneratorPath(engine);
+      bundledCompiler = adapter.bundledCompilerPath(engine);
+    } else {
+      ubtPath = resolveUbtLauncher(engine.rootPath, workspace.platform);
+      generatorPath = resolveProjectGenerator(engine.rootPath, workspace.platform);
+      bundledCompiler = resolveBundledCompiler(engine.rootPath, workspace.platform);
+      issues.push({ severity: 'warn', area: 'engine', message: `No engine adapter supports UE ${engine.version}; using generic fallbacks.` });
+    }
     if (!ubtPath) {
       issues.push({ severity: 'error', area: 'ubt', message: `UBT launcher not found for engine ${engine.version}.` });
     }
@@ -220,6 +230,16 @@ export async function buildEnvSnapshot(
       });
     } else if (compDb.entryCount === 0) {
       issues.push({ severity: 'warn', area: 'compdb', message: 'Compilation database exists but contains no translation units.' });
+    }
+    if (compDb && compDb.source !== 'vscode-managed' && project.hasSourceDir) {
+      if (isCompileDbStale(compDb.path, path.join(project.projectDir, 'Source'))) {
+        issues.push({
+          severity: 'warn',
+          area: 'compdb',
+          message: 'Compilation database is older than project sources; consider regenerating it.',
+          actionCommand: 'uconnect.generateCompilationDatabase',
+        });
+      }
     }
     if (rspDir && compDb && !compDb.managed) {
       // fine — response files are supported by clangd via arguments

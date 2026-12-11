@@ -5,6 +5,8 @@ import { getWorkspaceContext, setSelectedEnginePath } from '../core/environment'
 import { defaultEngineSearchRoots, discoverEngines } from '../unreal/engine';
 import { generateCompilationDatabase } from '../compdb/generate';
 import { ClangdManager } from '../clangd/manager';
+import { installManagedClangd } from '../clangd/install';
+import * as path from 'path';
 import { UbtRunner, pickTarget } from '../build/ubt';
 import { Logger } from '../core/logger';
 
@@ -122,6 +124,32 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       snap?.compDb ? `Compile DB: ${snap.compDb.path}` : 'Compile DB: none',
     ].filter(Boolean).join('\n');
     vscode.window.showInformationMessage(`UConnect clangd\n${lines}`);
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.installManagedClangd', async () => {
+    const ok = await vscode.window.showWarningMessage(
+      'Download the latest clangd release binary (~50 MB) from GitHub into UConnect global storage?',
+      { modal: true },
+      'Download'
+    );
+    if (ok !== 'Download') return;
+    const target = path.join(ctx.extensionContext.globalStorageUri.fsPath, 'clangd');
+    try {
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'UConnect: downloading clangd…', cancellable: false },
+        () => installManagedClangd(target),
+      );
+      const enable = await vscode.window.showInformationMessage(
+        `Installed managed clangd (${result.version}). Enable it in UConnect settings?`,
+        'Enable', 'Later'
+      );
+      if (enable === 'Enable') {
+        await vscode.workspace.getConfiguration('uconnect').update('clangdManaged', true, vscode.ConfigurationTarget.Global);
+      }
+      await ctx.refresh();
+    } catch (e) {
+      vscode.window.showErrorMessage(`UConnect: clangd install failed: ${e instanceof Error ? e.message : e}`);
+    }
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.buildEditor', () => runBuild(ctx, 'editor')));

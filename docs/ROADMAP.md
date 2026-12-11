@@ -15,23 +15,27 @@ confirmed present. System clangd 23.1.5 at `/usr/bin/clangd`.
 - UBT build runner with streaming + cancellation.
 - 22 unit tests passing; strict typecheck clean; esbuild bundle; VSIX packaged.
 
-## Milestone 2 — Environment & Unreal discovery (partial → next)
-- [x] Basic engine/project/clangd/compdb discovery.
-- [ ] Multi-engine registry UI, manual engine registration flow.
-- [ ] Engine adapter interface (UE 5.9 adapter first; capability detection).
-- [ ] Real integration test pass against UConnectProbe.
-- [ ] Detect stale compile DB (mtime vs sources) before regenerating.
+## Milestone 2 — Environment & Unreal discovery (mostly done)
+- [x] .uproject, engine, clangd, compdb, target discovery.
+- [x] Manual engine selection (QuickPick + globalState persistence).
+- [x] EngineAdapter interface + UE5 adapter (capability path resolution).
+- [x] Real integration test pass against UConnectProbe (env-gated vitest).
+- [x] Stale compile DB detection (mtime heuristic) surfaced as issue.
+- [ ] Multi-engine registry beyond search paths + preferred path.
 
-## Milestone 3 — Compilation database & clangd (partial → next)
+## Milestone 3 — Compilation database & clangd (core done, validation partial)
 - [x] DB discovery + selection + `--compile-commands-dir` + `--query-driver`.
-- [ ] UConnect-managed normalized DB writer (`.vscode/uconnect/compile_commands.json`).
-- [ ] clangd managed-install workflow (download pinned release).
-- [ ] Real-file validation: open UConnectProbeActor.h/.cpp in Extension Dev Host,
-      verify preamble builds, macros parse, diagnostics sane.
-- [ ] Investigate `-std=c++20` gap: response files lack it; `.clangd` in fixture
-      already adds it — decide whether UConnect needs its own mechanism
-      (e.g. `--compile-args` or fragment) without touching user `.clangd`.
-- [ ] Performance: measure preamble/index RAM on 4-thread box; tune flags.
+- [x] UConnect-managed normalized DB (`.vscode/uconnect/compile_commands.json`),
+      atomic writes, auto-resync when UBT source is newer.
+- [x] `-std=c++20` injection via `uconnect.clangdStandard` + `clangdExtraFlags`
+      (appended after @rsp args so they win; no .clangd modification needed).
+- [x] Managed clangd installer (`uconnect.installManagedClangd`, GitHub release
+      download, Linux x86_64, explicit user approval).
+- [x] Real-file validation: `clangd --check` on UConnectProbeActor.cpp →
+      0 errors, preamble ~300 MB / ~16 s (matches prior baseline).
+- [ ] In-editor validation: Extension Development Host run with real LSP
+      session (completion, hover, navigation, diagnostics).
+- [ ] Performance tuning for 4-thread/15 GiB target (index workers, RAM).
 
 ## Milestone 4 — UBT build integration
 - [x] Basic build runner (editor/game target, Development config, streaming, cancel).
