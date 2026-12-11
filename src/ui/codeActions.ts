@@ -8,7 +8,16 @@ import { addModuleToBuildCs, enablePluginInUproject, findBuildCsPath, readUproje
 
 const log = new Logger('ui.codeactions');
 
+// clangd reports unknown types two ways:
+//   "unknown type name 'X'"                    — type position
+//   "use of undeclared identifier 'X'"        — template args / other contexts
+// The second form also fires for variables/functions, so we only treat
+// UE-type-looking identifiers (U/A/F/E/I prefix + uppercase) as types there.
 const UNKNOWN_TYPE_RE = /unknown type name '([A-Za-z_]\w*)'/;
+const UNDECLARED_RE = /use of undeclared identifier '([A-Za-z_]\w*)'/;
+const UE_TYPE_RE = /^[UAFEI][A-Z]/;
+
+const SEARCH_TIMEOUT_MS = 5000;
 
 interface Ctx {
   getSnapshot(): EnvSnapshot | null;
@@ -22,9 +31,13 @@ async function fullFileRange(uri: vscode.Uri): Promise<vscode.Range> {
   return new vscode.Range(0, 0, doc.lineCount - 1, last.text.length);
 }
 
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
+}
+
 /**
  * Provides UE-aware quick fixes for clangd diagnostics:
- *  - "Forward declare X" for unknown-type-name errors (pointer/reference use).
+ *  - "Forward declare X" for unknown-type/undeclared-identifier errors.
  *  - "Add module to .Build.cs" when the type lives in an engine module that
  *    isn't a dependency of the project's module.
  *  - "Enable plugin" when the type lives in a disabled engine plugin.
@@ -42,31 +55,49 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     const seen = new Set<string>();
     const snapshot = this.ctx.getSnapshot();
     const projectDir = snapshot?.project?.projectDir ?? null;
+    const diags = context.diagnostics;
 
-    for (const diag of context.diagnostics) {
-      const m = UNKNOWN_TYPE_RE.exec(diag.message);
-      if (!m) continue;
-      const typeName = m[1]!;
-      if (seen.has(typeName)) continue;
+    const candidates: Array<{ typeName: string; diag: vscode.Diagnostic }> = [];
+    for (const diag of diags) {
+      let typeName: string | null = null;
+      const m1 = UNKNOWN_TYPE_RE.exec(diag.message);
+      if (m1) {
+        typeName = m1[1]!;
+      } else {
+        const m2 = UNDECLARED_RE.exec(diag.message);
+        // Only treat UE-type-looking identifiers as types in this form.
+        if (m2 && UE_TYPE_RE.test(m2[1]!)) typeName = m2[1]!;
+      }
+      if (!typeName || seen.has(typeName)) continue;
       seen.add(typeName);
+      candidates.push({ typeName, diag });
+    }
+    if (candidates.length === 0) return actions;
 
-      const fwd = this.forwardDeclare(document, typeName);
+    log.debug(`code actions requested: ${candidates.map((c) => c.typeName).join(', ')}`);
+
+    for (const { typeName, diag } of candidates) {
+      const fwd = this.forwardDeclare(document, typeName, diag);
       if (fwd) actions.push(fwd);
 
       try {
-        const loc = await this.ctx.getSymbolSearch().find(typeName, projectDir);
+        const loc = await withTimeout(
+          this.ctx.getSymbolSearch().find(typeName, projectDir),
+          SEARCH_TIMEOUT_MS,
+        );
         if (loc?.engineOwned) {
-          actions.push(...(await this.moduleActions(typeName, loc, snapshot)));
+          actions.push(...(await this.moduleActions(typeName, loc, snapshot, diag)));
         }
       } catch (e) {
         log.warn(`symbol search failed for ${typeName}`, e);
       }
     }
+    log.debug(`code actions returned: ${actions.length}`);
     return actions;
   }
 
   /** Insert `class X;` after the last #include (skipped if already declared). */
-  private forwardDeclare(document: vscode.TextDocument, typeName: string): vscode.CodeAction | null {
+  private forwardDeclare(document: vscode.TextDocument, typeName: string, diag: vscode.Diagnostic): vscode.CodeAction | null {
     const decl = `class ${typeName};`;
     if (document.getText().includes(decl)) return null;
 
@@ -78,7 +109,7 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     const insertLine = lastInclude >= 0 ? lastInclude + 1 : 0;
 
     const action = new vscode.CodeAction(`Forward declare ${typeName}`, vscode.CodeActionKind.QuickFix);
-    action.diagnostics = [];
+    action.diagnostics = [diag];
     action.edit = new vscode.WorkspaceEdit();
     action.edit.insert(document.uri, new vscode.Position(insertLine, 0), `${decl}\n`);
     return action;
@@ -88,6 +119,7 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     typeName: string,
     loc: SymbolLocation,
     snapshot: EnvSnapshot | null,
+    diag: vscode.Diagnostic,
   ): Promise<vscode.CodeAction[]> {
     const actions: vscode.CodeAction[] = [];
     const projectDir = snapshot?.project?.projectDir;
@@ -96,6 +128,7 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
       `Open ${path.basename(loc.headerPath)}`,
       vscode.CodeActionKind.QuickFix,
     );
+    openHeader.diagnostics = [diag];
     openHeader.command = { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(loc.headerPath)] };
     actions.push(openHeader);
 
@@ -117,6 +150,7 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
             `Enable '${loc.pluginName}' plugin in ${projectName}.uproject`,
             vscode.CodeActionKind.QuickFix,
           );
+          action.diagnostics = [diag];
           action.edit = new vscode.WorkspaceEdit();
           action.edit.replace(vscode.Uri.file(uprojectPath), await fullFileRange(vscode.Uri.file(uprojectPath)), next);
           actions.push(action);
@@ -134,6 +168,7 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
             `Add '${moduleName}' to PublicDependencyModuleNames (${path.basename(buildCsPath)})`,
             vscode.CodeActionKind.QuickFix,
           );
+          action.diagnostics = [diag];
           action.edit = new vscode.WorkspaceEdit();
           action.edit.replace(vscode.Uri.file(buildCsPath), await fullFileRange(vscode.Uri.file(buildCsPath)), next);
           actions.push(action);

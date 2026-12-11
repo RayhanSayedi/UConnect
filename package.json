@@ -116,6 +116,16 @@
           "default": true,
           "description": "Restart clangd after a successful UBT build so newly generated headers (e.g. .generated.h) are picked up."
         },
+        "uconnect.autoBuildOnMissingGeneratedHeader": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically run an Editor-target UBT build (debounced) when clangd reports a missing .generated.h, so UHT generates reflection headers and squiggles clear without manual intervention."
+        },
+        "uconnect.clangdEngineIncludes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Append -I flags for every engine module/plugin Public and Classes directory to the managed compilation database, so clangd can resolve engine headers even when the owning module isn't a declared dependency (Rider-like visibility)."
+        },
         "uconnect.ueQuickFixes": {
           "type": "boolean",
           "default": true,

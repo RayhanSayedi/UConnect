@@ -18,6 +18,27 @@ export function managedDbPath(projectDir: string): string {
   return path.join(projectDir, MANAGED_DIR, MANAGED_DB_NAME);
 }
 
+function flagsSidecarPath(projectDir: string): string {
+  return path.join(projectDir, MANAGED_DIR, 'compile_commands.flags.json');
+}
+
+function readSidecarFlags(projectDir: string): string[] | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(flagsSidecarPath(projectDir), 'utf8')) as unknown;
+    return Array.isArray(parsed) ? (parsed as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSidecarFlags(projectDir: string, flags: string[]): void {
+  try {
+    fs.writeFileSync(flagsSidecarPath(projectDir), JSON.stringify(flags));
+  } catch (e) {
+    log.warn('Failed to write compile DB flags sidecar', e);
+  }
+}
+
 /**
  * Create a UConnect-managed normalized copy of a UBT compile_commands.json.
  * Extra flags (e.g. "-std=c++20") are appended to each entry so they take
@@ -50,6 +71,7 @@ export function materializeManagedDb(
   const tmp = `${dest}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(entries, null, '\t'));
   fs.renameSync(tmp, dest);
+  writeSidecarFlags(projectDir, extraFlags);
 
   const count = entries.filter((e) => typeof e.file === 'string' && e.file.length > 0).length;
   log.info(`Materialized managed compile DB: ${dest} (${count} entries, +${extraFlags.length} flags)`);
@@ -66,10 +88,11 @@ export function syncManagedDb(
   extraFlags: string[],
 ): { path: string; entryCount: number; refreshed: boolean } | null {
   const dest = managedDbPath(projectDir);
+  const flagsChanged = JSON.stringify(readSidecarFlags(projectDir)) !== JSON.stringify(extraFlags);
   try {
     const srcMtime = fs.statSync(sourceDbPath).mtimeMs;
     const destMtime = fs.statSync(dest).mtimeMs;
-    if (destMtime >= srcMtime) {
+    if (destMtime >= srcMtime && !flagsChanged) {
       // Managed copy is current — count entries cheaply.
       const entries = JSON.parse(fs.readFileSync(dest, 'utf8')) as unknown[];
       return { path: dest, entryCount: Array.isArray(entries) ? entries.length : 0, refreshed: false };

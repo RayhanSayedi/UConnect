@@ -11,6 +11,7 @@ import { discoverBuildTargets } from '../unreal/targets';
 import { detectClangd } from '../clangd/discovery';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
 import { syncManagedDb } from '../compdb/managed';
+import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags } from '../unreal/includePaths';
 import { isCompileDbStale } from '../compdb/staleness';
 import { Logger } from './logger';
 
@@ -213,6 +214,25 @@ export async function buildEnvSnapshot(
     const sourceDb = candidates.find((c) => !c.managed) ?? null;
     if (sourceDb) {
       const flags = managedDbFlags(config);
+      if (config.clangdEngineIncludes && engine) {
+        // Rider-like visibility: resolve headers from engine modules/plugins
+        // even when they aren't declared dependencies of the project module.
+        const platformDir = workspace.platform.isWindows ? 'Windows'
+          : workspace.platform.isMac ? 'Mac' : 'Linux';
+        const info = engineIncludeInfo(engine.rootPath, platformDir);
+        const dirs = [
+          ...info.dirs,
+          ...engineUhtDirs(engine.rootPath, platformDir),
+          ...projectUhtDirs(project.projectDir, platformDir),
+        ];
+        flags.push(...includeFlags(dirs));
+        // Module API macros (X_API) so non-dependency engine headers parse.
+        flags.push(...info.apiDefines);
+        flags.push(...centralApiDefines([
+          path.join(engine.rootPath, 'Engine', 'Intermediate', 'Build'),
+          path.join(project.projectDir, 'Intermediate', 'Build'),
+        ], platformDir));
+      }
       const synced = syncManagedDb(project.projectDir, sourceDb.path, flags);
       if (synced?.refreshed) {
         log.info(`Refreshed managed compile DB (${flags.join(' ') || 'no extra flags'})`);

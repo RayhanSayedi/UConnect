@@ -70,6 +70,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let isBuilding = false;
   const buildHistory: BuildHistoryEntry[] = [];
   const notifiedMissingGen = new Set<string>();
+  let genHeaderBuildTimer: NodeJS.Timeout | null = null;
+  let lastGenHeaderSig: string | null = null;
 
   const getState = (): ViewState => ({
     snapshot,
@@ -115,7 +117,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return refreshInFlight;
   };
 
-  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers'];
+  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdEngineIncludes'];
   context.subscriptions.push(
     clangdManager.onStateChange(() => {
       refreshAll();
@@ -175,6 +177,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // Clear notifications for files that no longer have the problem.
       for (const key of [...notifiedMissingGen]) {
         if (!missing.has(key)) notifiedMissingGen.delete(key);
+      }
+
+      // Auto-build (debounced, once per missing-file set) so UHT generates
+      // .generated.h and the squiggles clear without a manual build.
+      if (missing.size === 0) {
+        lastGenHeaderSig = null;
+      } else if (getConfig().autoBuildOnMissingGeneratedHeader && !isBuilding) {
+        const sig = [...missing].sort().join('|');
+        if (sig !== lastGenHeaderSig) {
+          lastGenHeaderSig = sig;
+          if (genHeaderBuildTimer) clearTimeout(genHeaderBuildTimer);
+          genHeaderBuildTimer = setTimeout(() => {
+            genHeaderBuildTimer = null;
+            if (!isBuilding && snapshot?.buildTargets && snapshot.buildTargets.length > 0) {
+              vscode.window.setStatusBarMessage(
+                'UConnect: building to generate missing .generated.h headers…', 8000,
+              );
+              void vscode.commands.executeCommand('uconnect.buildEditor');
+            }
+          }, 3000);
+        }
       }
     }),
   );
