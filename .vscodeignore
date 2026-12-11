@@ -1,0 +1,13 @@
+node_modules
+src
+test
+docs
+**/*.map
+.vscode-test
+*.vsix
+.git
+.gitignore
+esbuild.js
+vitest.config.ts
+tsconfig*.json
+package-lock.json

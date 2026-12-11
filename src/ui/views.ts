@@ -1,0 +1,223 @@
+import * as vscode from 'vscode';
+import { EnvSnapshot, EnvIssue } from '../core/types';
+
+export type UcSection = 'overview' | 'engine' | 'toolchain' | 'build' | 'logs';
+
+export interface UcTreeItem extends vscode.TreeItem {
+  children?: UcTreeItem[];
+}
+
+export interface ViewState {
+  snapshot: EnvSnapshot | null;
+  clangdState: 'stopped' | 'starting' | 'running' | 'error';
+  clangdError: string | null;
+  isBuilding: boolean;
+  lastBuildResult: string | null;
+}
+
+function item(label: string, opts: Partial<UcTreeItem> = {}): UcTreeItem {
+  return new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None) as UcTreeItem;
+}
+
+function section(label: string, children: UcTreeItem[]): UcTreeItem {
+  const s = item(label, { collapsibleState: vscode.TreeItemCollapsibleState.Expanded }) as UcTreeItem;
+  s.children = children;
+  return s;
+}
+
+function kv(label: string, value: string | undefined | null, opts: Partial<UcTreeItem> = {}): UcTreeItem | null {
+  if (value === undefined || value === null || value === '') return null;
+  return item(`${label}: ${value}`, opts);
+}
+
+function issueIcon(sev: EnvIssue['severity']): vscode.ThemeIcon {
+  switch (sev) {
+    case 'error': return new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red'));
+    case 'warn': return new vscode.ThemeIcon('warning', new vscode.ThemeColor('charts.orange'));
+    default: return new vscode.ThemeIcon('info', new vscode.ThemeColor('charts.blue'));
+  }
+}
+
+export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem> {
+  private readonly emitter = new vscode.EventEmitter<UcTreeItem | undefined>();
+  readonly onDidChangeTreeData = this.emitter.event;
+
+  constructor(
+    private readonly section: UcSection,
+    private readonly getState: () => ViewState,
+  ) {}
+
+  refresh(): void {
+    this.emitter.fire(undefined);
+  }
+
+  getTreeItem(element: UcTreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  getChildren(element?: UcTreeItem): UcTreeItem[] {
+    if (element) return element.children ?? [];
+    const state = this.getState();
+    const snap = state.snapshot;
+    switch (this.section) {
+      case 'overview': return this.overview(state, snap);
+      case 'engine': return this.engine(state, snap);
+      case 'toolchain': return this.toolchain(state, snap);
+      case 'build': return this.build(state, snap);
+      case 'logs': return this.logs(state, snap);
+    }
+  }
+
+  private overview(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
+    if (!snap) return [item('Refreshing environment…')];
+    const children: UcTreeItem[] = [];
+
+    const proj = snap.project;
+    children.push(section('Project', [
+      item(proj ? proj.name : 'No Unreal project detected', {
+        description: proj ? proj.projectDir : undefined,
+        iconPath: proj ? new vscode.ThemeIcon('folder') : new vscode.ThemeIcon('warning'),
+        tooltip: proj?.uprojectPath,
+      }),
+    ]));
+
+    const eng = snap.engine;
+    children.push(section('Unreal Engine', [
+      item(eng ? `UE ${eng.version}` : 'No engine selected', {
+        description: eng ? eng.rootPath : undefined,
+        iconPath: new vscode.ThemeIcon('server'),
+        tooltip: eng ? `Source: ${eng.source}` : undefined,
+        command: { command: 'uconnect.selectEngine', title: 'Select Engine' },
+      }),
+    ]));
+
+    const db = snap.compDb;
+    children.push(section('Compilation Database', [
+      item(db ? `${db.entryCount} translation units` : 'Not found', {
+        description: db ? db.path : 'Run Generate Compilation Database',
+        iconPath: new vscode.ThemeIcon(db ? 'database' : 'warning'),
+        tooltip: db ? `Source: ${db.source}` : undefined,
+        command: db ? undefined : { command: 'uconnect.generateCompilationDatabase', title: 'Generate' },
+      }),
+    ]));
+
+    const issues = snap.issues;
+    if (issues.length > 0) {
+      children.push(section(`Issues (${issues.length})`, issues.map((iss) => {
+        const it = item(iss.message, {
+          iconPath: issueIcon(iss.severity),
+          tooltip: `${iss.area}: ${iss.message}`,
+        });
+        if (iss.actionCommand) {
+          it.command = { command: iss.actionCommand, title: 'Fix' };
+        }
+        return it;
+      })));
+    }
+
+    children.push(item(`Snapshot computed in ${snap.elapsedMs}ms`, {
+      iconPath: new vscode.ThemeIcon('watch'),
+    }));
+    return children;
+  }
+
+  private engine(_state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
+    if (!snap) return [item('Refreshing…')];
+    const eng = snap.engine;
+    const items: UcTreeItem[] = [];
+    items.push(item('Actions', {
+      collapsibleState: vscode.TreeItemCollapsibleState.Expanded,
+      children: [
+        item('Select Unreal Engine…', { command: { command: 'uconnect.selectEngine', title: 'Select Engine' }, iconPath: new vscode.ThemeIcon('folder-opened') }),
+        item('Generate Compilation Database', { command: { command: 'uconnect.generateCompilationDatabase', title: 'Generate' }, iconPath: new vscode.ThemeIcon('database') }),
+      ],
+    }));
+    if (!eng) {
+      items.push(item('No engine resolved', { iconPath: new vscode.ThemeIcon('warning') }));
+      return items;
+    }
+    items.push(section('Selected Engine', [
+      kv('Root', eng.rootPath, { iconPath: new vscode.ThemeIcon('root-folder') })!,
+      kv('Version', eng.version, { iconPath: new vscode.ThemeIcon('tag') })!,
+      kv('Discovery source', eng.source),
+      kv('Changelist', eng.changelist?.toString()),
+    ].filter(Boolean) as UcTreeItem[]));
+    // UBT / generator paths aren't in EnvSnapshot yet; show issues related to engine.
+    const engineIssues = snap.issues.filter((i) => i.area === 'engine' || i.area === 'ubt');
+    if (engineIssues.length) {
+      items.push(section('Engine Issues', engineIssues.map((i) => item(i.message, { iconPath: issueIcon(i.severity) }))));
+    }
+    return items;
+  }
+
+  private toolchain(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
+    const items: UcTreeItem[] = [];
+    const cd = snap?.clangd ?? null;
+    items.push(section('clangd', [
+      item(cd ? `${cd.version}` : 'Not detected', {
+        description: cd?.path,
+        iconPath: new vscode.ThemeIcon(state.clangdState === 'running' ? 'pass' : state.clangdState === 'error' ? 'error' : 'circle-outline'),
+      }),
+      kv('State', state.clangdState),
+      state.clangdError ? item(`Last error: ${state.clangdError}`, { iconPath: new vscode.ThemeIcon('error') }) : null,
+      item('Restart clangd', { command: { command: 'uconnect.restartClangd', title: 'Restart' }, iconPath: new vscode.ThemeIcon('refresh') }),
+      item('clangd Status', { command: { command: 'uconnect.clangdStatus', title: 'Status' }, iconPath: new vscode.ThemeIcon('info') }),
+    ].filter(Boolean) as UcTreeItem[]));
+
+    if (snap?.compDb) {
+      items.push(section('Compilation Database', [
+        kv('Path', snap.compDb.path)!,
+        kv('Entries', String(snap.compDb.entryCount)),
+        kv('Source', snap.compDb.source),
+        kv('Managed', snap.compDb.managed ? 'yes' : 'no'),
+      ].filter(Boolean) as UcTreeItem[]));
+    }
+    return items;
+  }
+
+  private build(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
+    const items: UcTreeItem[] = [];
+    items.push(item('Actions', {
+      collapsibleState: vscode.TreeItemCollapsibleState.Expanded,
+      children: [
+        item('Build Editor', {
+          command: { command: 'uconnect.buildEditor', title: 'Build Editor' },
+          iconPath: new vscode.ThemeIcon('tools'),
+          description: state.isBuilding ? 'running…' : undefined,
+        }),
+        item('Build Game', {
+          command: { command: 'uconnect.buildGame', title: 'Build Game' },
+          iconPath: new vscode.ThemeIcon('tools'),
+        }),
+        item('Refresh Targets', { command: { command: 'uconnect.refreshEnvironment', title: 'Refresh' }, iconPath: new vscode.ThemeIcon('refresh') }),
+      ],
+    }));
+
+    if (state.lastBuildResult) {
+      items.push(item(`Last build: ${state.lastBuildResult}`, { iconPath: new vscode.ThemeIcon('check') }));
+    }
+
+    const targets = snap?.buildTargets ?? [];
+    if (targets.length === 0) {
+      items.push(item('No build targets discovered', { iconPath: new vscode.ThemeIcon('info') }));
+    } else {
+      items.push(section(`Targets (${targets.length})`, targets.map((t) =>
+        item(t.name, {
+          description: t.kind + (t.isPrimary ? ' (primary)' : ''),
+          iconPath: new vscode.ThemeIcon(t.kind === 'editor' ? 'edit' : 'package'),
+        })
+      )));
+    }
+    return items;
+  }
+
+  private logs(_state: ViewState, _snap: EnvSnapshot | null): UcTreeItem[] {
+    return [
+      item('UConnect (main log)', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect'] }, iconPath: new vscode.ThemeIcon('output') }),
+      item('UConnect clangd', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect clangd'] }, iconPath: new vscode.ThemeIcon('output') }),
+      item('UConnect Build', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect Build'] }, iconPath: new vscode.ThemeIcon('output') }),
+      item('UConnect GenerateProjectFiles', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect GenerateProjectFiles'] }, iconPath: new vscode.ThemeIcon('output') }),
+      item('Show Diagnostics', { command: { command: 'uconnect.showDiagnostics', title: 'Diagnostics' }, iconPath: new vscode.ThemeIcon('list-unordered') }),
+    ];
+  }
+}

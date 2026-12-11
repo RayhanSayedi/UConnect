@@ -1,0 +1,44 @@
+import * as vscode from 'vscode';
+import { LogLevel } from './logger';
+
+export interface UConnectConfig {
+  engineSearchPaths: string[];
+  preferredEnginePath: string;
+  clangdPath: string;
+  clangdManaged: boolean;
+  clangdBackgroundIndex: boolean;
+  clangdIndexWorkers: number;
+  clangdTidy: boolean;
+  autoGenerateCompilationDatabase: boolean;
+  buildConfiguration: string;
+  logLevel: LogLevel;
+}
+
+const SECTION = 'uconnect';
+
+function read<T>(key: string, fallback: T): T {
+  const value = vscode.workspace.getConfiguration(SECTION).get<T>(key);
+  return value === undefined ? fallback : value;
+}
+
+export function getConfig(): UConnectConfig {
+  const workers = Math.max(0, Math.min(8, read<number>('clangdIndexWorkers', 1)));
+  return {
+    engineSearchPaths: read<string[]>('engineSearchPaths', []),
+    preferredEnginePath: read<string>('preferredEnginePath', ''),
+    clangdPath: read<string>('clangdPath', ''),
+    clangdManaged: read<boolean>('clangdManaged', false),
+    clangdBackgroundIndex: read<boolean>('clangdBackgroundIndex', true),
+    clangdIndexWorkers: workers,
+    clangdTidy: read<boolean>('clangdTidy', false),
+    autoGenerateCompilationDatabase: read<boolean>('autoGenerateCompilationDatabase', true),
+    buildConfiguration: read<string>('buildConfiguration', 'Development'),
+    logLevel: read<LogLevel>('logLevel', 'info'),
+  };
+}
+
+export function onConfigChanged(listener: () => void): vscode.Disposable {
+  return vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration(SECTION)) listener();
+  });
+}

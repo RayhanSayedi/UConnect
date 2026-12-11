@@ -1,0 +1,145 @@
+{
+  "name": "uconnect",
+  "displayName": "UConnect",
+  "description": "Unreal Engine-focused development environment: engine discovery, UBT builds, and managed clangd C++ intelligence.",
+  "version": "0.1.0",
+  "publisher": "uconnect-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "uconnect",
+          "title": "UConnect",
+          "icon": "media/uconnect.svg"
+        }
+      ]
+    },
+    "views": {
+      "uconnect": [
+        {
+          "id": "uconnect.overview",
+          "name": "Overview"
+        },
+        {
+          "id": "uconnect.engine",
+          "name": "Unreal Engine"
+        },
+        {
+          "id": "uconnect.toolchain",
+          "name": "Toolchain"
+        },
+        {
+          "id": "uconnect.build",
+          "name": "Build"
+        },
+        {
+          "id": "uconnect.logs",
+          "name": "Logs"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "uconnect.refreshEnvironment", "title": "UConnect: Refresh Environment", "category": "UConnect" },
+      { "command": "uconnect.selectEngine", "title": "UConnect: Select Unreal Engine", "category": "UConnect" },
+      { "command": "uconnect.generateCompilationDatabase", "title": "UConnect: Generate Compilation Database", "category": "UConnect" },
+      { "command": "uconnect.restartClangd", "title": "UConnect: Restart clangd", "category": "UConnect" },
+      { "command": "uconnect.buildEditor", "title": "UConnect: Build Editor", "category": "UConnect" },
+      { "command": "uconnect.buildGame", "title": "UConnect: Build Game", "category": "UConnect" },
+      { "command": "uconnect.openLogs", "title": "UConnect: Open Logs", "category": "UConnect" },
+      { "command": "uconnect.showDiagnostics", "title": "UConnect: Show Diagnostics", "category": "UConnect" },
+      { "command": "uconnect.clangdStatus", "title": "UConnect: clangd Status", "category": "UConnect" },
+      { "command": "uconnect.showQuickPick", "title": "UConnect: Quick Pick", "category": "UConnect" }
+    ],
+    "configuration": {
+      "title": "UConnect",
+      "properties": {
+        "uconnect.engineSearchPaths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Additional directories to search for Unreal Engine installations. Each entry may be an engine root or a directory containing engine roots."
+        },
+        "uconnect.preferredEnginePath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to a preferred Unreal Engine installation root."
+        },
+        "uconnect.clangdPath": {
+          "type": "string",
+          "default": "",
+          "description": "Explicit path to a clangd executable. Empty means auto-detect."
+        },
+        "uconnect.clangdManaged": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use a UConnect-managed clangd download instead of the system clangd."
+        },
+        "uconnect.clangdBackgroundIndex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable clangd background indexing. Disable for lower RAM/CPU usage on small machines."
+        },
+        "uconnect.clangdIndexWorkers": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 8,
+          "description": "Number of clangd background index workers. 0 disables background indexing. Conservative default of 1 for modest hardware."
+        },
+        "uconnect.clangdTidy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable clang-tidy checks in clangd. Disabled by default for performance."
+        },
+        "uconnect.autoGenerateCompilationDatabase": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically run Unreal's project file generation when a project is opened and no compilation database exists."
+        },
+        "uconnect.buildConfiguration": {
+          "type": "string",
+          "enum": ["Development", "Debug", "DebugGame", "Test", "Shipping"],
+          "default": "Development",
+          "description": "UnrealBuildTool build configuration."
+        },
+        "uconnect.logLevel": {
+          "type": "string",
+          "enum": ["trace", "debug", "info", "warn", "error"],
+          "default": "info",
+          "description": "UConnect log verbosity."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.2",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^10.0.0"
+  }
+}

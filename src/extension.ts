@@ -1,0 +1,150 @@
+import * as vscode from 'vscode';
+import { Logger } from './core/logger';
+import { getConfig, onConfigChanged } from './core/config';
+import { buildEnvSnapshot, getWorkspaceContext } from './core/environment';
+import { EnvSnapshot } from './core/types';
+import { ClangdManager } from './clangd/manager';
+import { UbtRunner } from './build/ubt';
+import { UConnectTreeProvider, ViewState } from './ui/views';
+import { UConnectStatusBar } from './ui/statusbar';
+import { registerCommands } from './ui/commands';
+
+let outputChannel: vscode.OutputChannel;
+let logger: Logger;
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  outputChannel = vscode.window.createOutputChannel('UConnect');
+  context.subscriptions.push(outputChannel);
+
+  logger = new Logger('uconnect');
+  logger.setLevel(getConfig().logLevel);
+  logger.addSink({
+    append: (level, message) => {
+      const prefix = level === 'error' ? '$(error)' : level === 'warn' ? '$(warning)' : '';
+      outputChannel.appendLine(`${prefix} ${message}`);
+    },
+  });
+
+  logger.info('UConnect activating');
+
+  // Warn about the standalone clangd extension conflict (read-only check).
+  const clangdExt = vscode.extensions.getExtension('llvm-vs-code-extensions.vscode-clangd');
+  if (clangdExt?.isActive) {
+    logger.warn('The standalone "clangd" extension is active and may compete with UConnect for C/C++ files. Consider disabling it.');
+    vscode.window.showWarningMessage(
+      'UConnect: the standalone clangd extension is enabled and may conflict. Disable it in the Extensions view for best results.',
+      'Open Extensions',
+    ).then((choice) => {
+      if (choice === 'Open Extensions') {
+        vscode.commands.executeCommand('workbench.extensions.action.showExtensionsWithIds', ['llvm-vs-code-extensions.vscode-clangd']);
+      }
+    });
+  }
+
+  const clangdManager = new ClangdManager(context);
+  const ubtRunner = new UbtRunner();
+  const statusBar = new UConnectStatusBar();
+  const genOutput = vscode.window.createOutputChannel('UConnect GenerateProjectFiles');
+  context.subscriptions.push(genOutput);
+
+  let snapshot: EnvSnapshot | null = null;
+  let lastBuildResult: string | null = null;
+  let isBuilding = false;
+
+  const getState = (): ViewState => ({
+    snapshot,
+    clangdState: clangdManager.getState().state,
+    clangdError: clangdManager.getState().lastError,
+    isBuilding,
+    lastBuildResult,
+  });
+
+  const providers: UConnectTreeProvider[] = [];
+  for (const section of ['overview', 'engine', 'toolchain', 'build', 'logs'] as const) {
+    const provider = new UConnectTreeProvider(section, getState);
+    providers.push(provider);
+    context.subscriptions.push(vscode.window.registerTreeDataProvider(`uconnect.${section}`, provider));
+  }
+
+  const refreshAll = () => providers.forEach((p) => p.refresh());
+
+  let refreshInFlight: Promise<void> | null = null;
+  const refresh = async (): Promise<void> => {
+    if (refreshInFlight) return refreshInFlight;
+    refreshInFlight = (async () => {
+      try {
+        snapshot = await buildEnvSnapshot(getConfig(), context, getWorkspaceContext());
+      } catch (e) {
+        logger.error('Environment refresh failed', e);
+        vscode.window.showErrorMessage(`UConnect: environment refresh failed: ${e instanceof Error ? e.message : e}`);
+      } finally {
+        refreshAll();
+        statusBar.update(getState());
+        refreshInFlight = null;
+      }
+    })();
+    return refreshInFlight;
+  };
+
+  context.subscriptions.push(
+    clangdManager.onStateChange(() => {
+      refreshAll();
+      statusBar.update(getState());
+    }),
+    onConfigChanged(() => {
+      logger.setLevel(getConfig().logLevel);
+      void refresh();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void refresh()),
+  );
+
+  const commandDisposables = registerCommands({
+    getSnapshot: () => snapshot,
+    refresh,
+    clangdManager,
+    ubtRunner,
+    genOutput,
+    buildOutput: outputChannel,
+    setLastBuildResult: (s) => { lastBuildResult = s; refreshAll(); statusBar.update(getState()); },
+    setIsBuilding: (b) => { isBuilding = b; refreshAll(); statusBar.update(getState()); },
+    extensionContext: context,
+  });
+  context.subscriptions.push(...commandDisposables);
+
+  // Initial refresh — deferred so activation stays fast.
+  setTimeout(() => void refresh(), 500);
+
+  // Auto-start clangd once we know there's a compile DB and clangd binary.
+  // Deferred further to keep activation snappy on a 4-thread machine.
+  setTimeout(async () => {
+    try {
+      await refresh();
+      const snap = snapshot;
+      if (snap?.clangd && snap.compDb) {
+        await clangdManager.start({
+          clangd: snap.clangd,
+          config: getConfig(),
+          compDb: snap.compDb,
+          engine: snap.engine,
+        });
+      } else {
+        logger.info('clangd auto-start skipped', { clangd: !!snap?.clangd, compDb: !!snap?.compDb });
+      }
+    } catch (e) {
+      logger.error('clangd auto-start failed', e);
+    }
+  }, 2500);
+
+  context.subscriptions.push({
+    dispose: () => {
+      logger.info('UConnect deactivating');
+    },
+  });
+
+  logger.info('UConnect activated');
+}
+
+export async function deactivate(): Promise<void> {
+  // LanguageClient and children are stopped via context.subscriptions disposal
+  // and process cleanup handled by VS Code; nothing else needed here.
+}
