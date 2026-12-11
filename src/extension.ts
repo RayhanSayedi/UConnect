@@ -104,6 +104,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return refreshInFlight;
   };
 
+  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers'];
   context.subscriptions.push(
     clangdManager.onStateChange(() => {
       refreshAll();
@@ -114,9 +115,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       statusBar.update(getState());
     }),
     { dispose: () => indexMonitor.stop() },
-    onConfigChanged(() => {
+    onConfigChanged((e) => {
       logger.setLevel(getConfig().logLevel);
-      void refresh();
+      void refresh().then(async () => {
+        // Restart clangd only when a clangd-affecting setting changed.
+        const clangdChanged = CLANGD_KEYS.some((k) => e.affectsConfiguration(`uconnect.${k}`));
+        const snap = snapshot;
+        if (clangdChanged && snap?.clangd) {
+          try {
+            await clangdManager.restart({
+              clangd: snap.clangd,
+              config: getConfig(),
+              compDb: snap.compDb,
+              engine: snap.engine,
+            });
+          } catch (err) {
+            logger.error('clangd restart after config change failed', err);
+          }
+        }
+      });
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void refresh()),
   );

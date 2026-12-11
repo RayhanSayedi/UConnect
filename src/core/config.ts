@@ -9,6 +9,7 @@ export interface UConnectConfig {
   clangdBackgroundIndex: boolean;
   clangdIndexWorkers: number;
   clangdTidy: boolean;
+  clangdHeaderInsertion: 'iwyu' | 'never';
   autoGenerateCompilationDatabase: boolean;
   clangdStandard: string;
   clangdExtraFlags: string[];
@@ -33,6 +34,7 @@ export function getConfig(): UConnectConfig {
     clangdBackgroundIndex: read<boolean>('clangdBackgroundIndex', true),
     clangdIndexWorkers: workers,
     clangdTidy: read<boolean>('clangdTidy', false),
+    clangdHeaderInsertion: read<'iwyu' | 'never'>('clangdHeaderInsertion', 'never'),
     autoGenerateCompilationDatabase: read<boolean>('autoGenerateCompilationDatabase', true),
     clangdStandard: read<string>('clangdStandard', 'c++20'),
     clangdExtraFlags: read<string[]>('clangdExtraFlags', []),
@@ -41,8 +43,8 @@ export function getConfig(): UConnectConfig {
   };
 }
 
-export function onConfigChanged(listener: () => void): vscode.Disposable {
+export function onConfigChanged(listener: (e: vscode.ConfigurationChangeEvent) => void): vscode.Disposable {
   return vscode.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration(SECTION)) listener();
+    if (e.affectsConfiguration(SECTION)) listener(e);
   });
 }

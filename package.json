@@ -105,6 +105,12 @@
           "default": false,
           "description": "Enable clang-tidy checks in clangd. Disabled by default for performance."
         },
+        "uconnect.clangdHeaderInsertion": {
+          "type": "string",
+          "enum": ["never", "iwyu"],
+          "default": "never",
+          "description": "clangd header insertion on completion accept. 'never' is recommended for Unreal: IWYU mode inserts includes for transitively-available headers and can place them after .generated.h, breaking UHT."
+        },
         "uconnect.clangdStandard": {
           "type": "string",
           "default": "c++20",

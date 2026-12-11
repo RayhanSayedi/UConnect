@@ -71,6 +71,11 @@ export class ClangdManager {
       args.push('--clang-tidy');
     }
 
+    // IWYU header insertion breaks Unreal's ".generated.h must be last"
+    // rule and duplicates headers already pulled in by CoreMinimal.h.
+    // Default 'never'; users can opt back into 'iwyu' explicitly.
+    args.push(`--header-insertion=${config.clangdHeaderInsertion}`);
+
     // Route queries for Unreal's bundled clang++ to the real driver so clangd
     // can extract system include paths and builtin headers correctly.
     if (engine) {
