@@ -25,6 +25,8 @@ export class UConnectStatusBar {
 
     if (state.isBuilding) {
       this.item.text = '$(tools) UConnect: building';
+    } else if (state.index?.indexing) {
+      this.item.text = `$(sync~spin) UConnect indexing (${state.index.fileCount})`;
     } else if (state.clangdState === 'running') {
       this.item.text = '$(check) UConnect';
     } else if (state.clangdState === 'error') {
@@ -42,6 +44,9 @@ export class UConnectStatusBar {
     lines.push(snap.engine ? `Engine: UE ${snap.engine.version}` : 'Engine: none');
     lines.push(`clangd: ${state.clangdState}${snap.clangd ? ` (${snap.clangd.version})` : ''}`);
     lines.push(snap.compDb ? `Compile DB: ${snap.compDb.entryCount} TUs` : 'Compile DB: none');
+    if (state.index && state.index.fileCount > 0) {
+      lines.push(`Index: ${state.index.indexing ? 'indexing' : 'idle'} (${state.index.fileCount} files)`);
+    }
     if (state.lastBuildResult) lines.push(`Last build: ${state.lastBuildResult}`);
     if (snap.issues.length) {
       lines.push('');

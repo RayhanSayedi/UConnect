@@ -4,6 +4,7 @@ import { EngineInfo, ProjectInfo } from '../core/types';
 import { resolveProjectGenerator } from '../unreal/engine';
 import { Logger } from '../core/logger';
 import { getPlatform } from '../platform/paths';
+import { stripAnsi } from '../core/ansi';
 
 const log = new Logger('compdb.generate');
 
@@ -38,7 +39,7 @@ export async function generateCompilationDatabase(
       env: { ...process.env },
     });
 
-    const forward = (d: Buffer) => output.append(d.toString('utf8'));
+    const forward = (d: Buffer) => output.append(stripAnsi(d.toString('utf8')));
     proc.stdout?.on('data', forward);
     proc.stderr?.on('data', forward);
 

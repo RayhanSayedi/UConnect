@@ -4,6 +4,7 @@ import { getConfig, onConfigChanged } from './core/config';
 import { buildEnvSnapshot, getWorkspaceContext } from './core/environment';
 import { EnvSnapshot } from './core/types';
 import { ClangdManager } from './clangd/manager';
+import { IndexMonitor } from './clangd/indexMonitor';
 import { UbtRunner } from './build/ubt';
 import { UConnectTreeProvider, ViewState } from './ui/views';
 import { UConnectStatusBar } from './ui/statusbar';
@@ -50,6 +51,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 
   const clangdManager = new ClangdManager(context);
+  const indexMonitor = new IndexMonitor();
   const ubtRunner = new UbtRunner();
   const statusBar = new UConnectStatusBar();
   const genOutput = vscode.window.createOutputChannel('UConnect GenerateProjectFiles');
@@ -65,6 +67,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     clangdError: clangdManager.getState().lastError,
     isBuilding,
     lastBuildResult,
+    index: indexMonitor.getStatus(),
   });
 
   const providers: UConnectTreeProvider[] = [];
@@ -82,6 +85,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     refreshInFlight = (async () => {
       try {
         snapshot = await buildEnvSnapshot(getConfig(), context, getWorkspaceContext());
+        indexMonitor.setCompileCommandsDir(snapshot?.compDb?.directory ?? null);
       } catch (e) {
         logger.error('Environment refresh failed', e);
         vscode.window.showErrorMessage(`UConnect: environment refresh failed: ${e instanceof Error ? e.message : e}`);
@@ -99,6 +103,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       refreshAll();
       statusBar.update(getState());
     }),
+    indexMonitor.onChange(() => {
+      refreshAll();
+      statusBar.update(getState());
+    }),
+    { dispose: () => indexMonitor.stop() },
     onConfigChanged(() => {
       logger.setLevel(getConfig().logLevel);
       void refresh();
@@ -118,6 +127,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     extensionContext: context,
   });
   context.subscriptions.push(...commandDisposables);
+
+  indexMonitor.start();
 
   // Initial refresh — deferred so activation stays fast.
   setTimeout(() => void refresh(), 500);

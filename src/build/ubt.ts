@@ -4,6 +4,7 @@ import { EngineInfo, BuildTargetInfo } from '../core/types';
 import { UConnectConfig } from '../core/config';
 import { resolveUbtLauncher } from '../unreal/engine';
 import { Logger } from '../core/logger';
+import { stripAnsi } from '../core/ansi';
 import { getPlatform } from '../platform/paths';
 
 const log = new Logger('ubt');
@@ -97,7 +98,8 @@ export class UbtRunner {
       token?.onCancellationRequested(onCancel);
 
       const forward = (data: Buffer) => {
-        const text = data.toString('utf8');
+        // Output channels don't render ANSI colors; strip them.
+        const text = stripAnsi(data.toString('utf8'));
         this.outputChannel.append(text);
         sink?.('build', text);
       };

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { EnvSnapshot, EnvIssue } from '../core/types';
+import { IndexStatus } from '../clangd/indexMonitor';
 
 export type UcSection = 'overview' | 'engine' | 'toolchain' | 'build' | 'logs';
 
@@ -13,6 +14,7 @@ export interface ViewState {
   clangdError: string | null;
   isBuilding: boolean;
   lastBuildResult: string | null;
+  index: IndexStatus | null;
 }
 
 function item(label: string, opts: Partial<UcTreeItem> = {}): UcTreeItem {
@@ -181,6 +183,16 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
         kv('Source', snap.compDb.source),
         kv('Managed', snap.compDb.managed ? 'yes' : 'no'),
       ].filter(Boolean) as UcTreeItem[]));
+    }
+
+    const idx = state.index;
+    if (idx && idx.fileCount > 0) {
+      items.push(section('Background Index', [
+        item(idx.indexing ? 'Indexing…' : 'Idle', {
+          description: `${idx.fileCount} files`,
+          iconPath: new vscode.ThemeIcon(idx.indexing ? 'sync~spin' : 'check'),
+        }),
+      ]));
     }
     return items;
   }
