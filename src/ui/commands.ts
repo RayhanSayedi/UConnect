@@ -298,6 +298,22 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<v
       durationMs: result.durationMs,
       at: Date.now(),
     });
+
+    // UBT builds generate .generated.h / .gen.cpp files that clangd's
+    // preamble may have cached as missing — restart so it picks them up.
+    if (result.success && getConfig().restartClangdAfterBuild) {
+      const st = ctx.clangdManager.getState();
+      const snapNow = ctx.getSnapshot();
+      if (snapNow?.clangd && (st.state === 'running' || st.state === 'error')) {
+        vscode.window.setStatusBarMessage('UConnect: restarting clangd to pick up generated headers…', 4000);
+        void ctx.clangdManager.restart({
+          clangd: snapNow.clangd,
+          config: getConfig(),
+          compDb: snapNow.compDb,
+          engine: snapNow.engine,
+        }).catch((e) => log.error('post-build clangd restart failed', e));
+      }
+    }
     const summary = result.success
       ? `Build succeeded (${(result.durationMs / 1000).toFixed(1)}s)`
       : result.cancelled

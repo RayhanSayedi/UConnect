@@ -111,6 +111,16 @@
           "default": "never",
           "description": "clangd header insertion on completion accept. 'never' is recommended for Unreal: IWYU mode inserts includes for transitively-available headers and can place them after .generated.h, breaking UHT."
         },
+        "uconnect.restartClangdAfterBuild": {
+          "type": "boolean",
+          "default": true,
+          "description": "Restart clangd after a successful UBT build so newly generated headers (e.g. .generated.h) are picked up."
+        },
+        "uconnect.ueQuickFixes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer UE-aware quick fixes on clangd diagnostics: forward declarations for unknown types, adding engine modules to .Build.cs dependencies, and enabling engine plugins in the .uproject."
+        },
         "uconnect.clangdStandard": {
           "type": "string",
           "default": "c++20",

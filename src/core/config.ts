@@ -10,6 +10,8 @@ export interface UConnectConfig {
   clangdIndexWorkers: number;
   clangdTidy: boolean;
   clangdHeaderInsertion: 'iwyu' | 'never';
+  restartClangdAfterBuild: boolean;
+  ueQuickFixes: boolean;
   autoGenerateCompilationDatabase: boolean;
   clangdStandard: string;
   clangdExtraFlags: string[];
@@ -35,6 +37,8 @@ export function getConfig(): UConnectConfig {
     clangdIndexWorkers: workers,
     clangdTidy: read<boolean>('clangdTidy', false),
     clangdHeaderInsertion: read<'iwyu' | 'never'>('clangdHeaderInsertion', 'never'),
+    restartClangdAfterBuild: read<boolean>('restartClangdAfterBuild', true),
+    ueQuickFixes: read<boolean>('ueQuickFixes', true),
     autoGenerateCompilationDatabase: read<boolean>('autoGenerateCompilationDatabase', true),
     clangdStandard: read<string>('clangdStandard', 'c++20'),
     clangdExtraFlags: read<string[]>('clangdExtraFlags', []),

@@ -11,6 +11,8 @@ import { UbtRunner } from './build/ubt';
 import { UConnectTreeProvider, ViewState } from './ui/views';
 import { UConnectStatusBar } from './ui/statusbar';
 import { registerCommands } from './ui/commands';
+import { UConnectCodeActionProvider } from './ui/codeActions';
+import { EngineSymbolSearch } from './unreal/symbolSearch';
 
 let outputChannel: vscode.OutputChannel;
 let logger: Logger;
@@ -62,9 +64,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(genOutput);
 
   let snapshot: EnvSnapshot | null = null;
+  let symbolSearch = new EngineSymbolSearch(null);
+  let indexedEngineRoot: string | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
   const buildHistory: BuildHistoryEntry[] = [];
+  const notifiedMissingGen = new Set<string>();
 
   const getState = (): ViewState => ({
     snapshot,
@@ -92,6 +97,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       try {
         snapshot = await buildEnvSnapshot(getConfig(), context, getWorkspaceContext());
         indexMonitor.setCompileCommandsDir(snapshot?.compDb?.directory ?? null);
+        const engineRoot = snapshot?.engine?.rootPath ?? null;
+        if (engineRoot !== indexedEngineRoot) {
+          indexedEngineRoot = engineRoot;
+          symbolSearch = new EngineSymbolSearch(engineRoot);
+          symbolSearch.warm();
+        }
       } catch (e) {
         logger.error('Environment refresh failed', e);
         vscode.window.showErrorMessage(`UConnect: environment refresh failed: ${e instanceof Error ? e.message : e}`);
@@ -136,7 +147,51 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       });
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void refresh()),
+    // Detect missing .generated.h (new UCLASS headers before UHT has run)
+    // and offer to build so reflection headers get generated.
+    vscode.languages.onDidChangeDiagnostics(() => {
+      const missing = new Set<string>();
+      for (const [uri, diags] of vscode.languages.getDiagnostics()) {
+        for (const d of diags) {
+          if (/generated\.h/i.test(d.message) && /file not found|no such file|not found/i.test(d.message)) {
+            missing.add(uri.toString());
+          }
+        }
+      }
+      for (const key of missing) {
+        if (notifiedMissingGen.has(key)) continue;
+        notifiedMissingGen.add(key);
+        const uri = vscode.Uri.parse(key);
+        vscode.window.showWarningMessage(
+          `UConnect: ${uri.path.split('/').pop()} includes a .generated.h that doesn't exist yet — UHT hasn't run for this header.`,
+          'Build Editor Target',
+          'Dismiss',
+        ).then((choice) => {
+          if (choice === 'Build Editor Target') {
+            vscode.commands.executeCommand('uconnect.buildEditor');
+          }
+        });
+      }
+      // Clear notifications for files that no longer have the problem.
+      for (const key of [...notifiedMissingGen]) {
+        if (!missing.has(key)) notifiedMissingGen.delete(key);
+      }
+    }),
   );
+
+  // UE-aware quick fixes for clangd diagnostics (forward declare, module dep,
+  // plugin enable). Registered for cpp/c since clangd serves both.
+  if (getConfig().ueQuickFixes) {
+    context.subscriptions.push(
+      vscode.languages.registerCodeActionsProvider(
+        [{ language: 'cpp' }, { language: 'c' }],
+        new UConnectCodeActionProvider({
+          getSnapshot: () => snapshot,
+          getSymbolSearch: () => symbolSearch,
+        }),
+      ),
+    );
+  }
 
   const commandDisposables = registerCommands({
     getSnapshot: () => snapshot,

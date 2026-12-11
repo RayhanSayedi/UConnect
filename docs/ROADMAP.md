@@ -30,6 +30,35 @@ knobs documented in docs/PERFORMANCE.md. Index activity indicator in status bar.
 README, INSTALL (CachyOS), PERFORMANCE, TROUBLESHOOTING, ARCHITECTURE.
 Packaged VSIX; local install verified repeatedly during development.
 
+## Milestone 7 — Generated-header resilience ✅
+Problem: new `UCLASS` headers reference `X.generated.h`, which only exists
+after UHT runs (UBT build / editor). Until then clangd reports
+'file not found' → red squiggles that persist until build + clangd restart.
+
+- [x] Detect `.generated.h` "file not found" diagnostics → actionable prompt
+      ("Build Editor Target" / "Dismiss"), once per file.
+- [x] Auto-restart clangd after successful UBT build
+      (`uconnect.restartClangdAfterBuild`, default true).
+- [ ] Consider lightweight UHT-only generation path (UBT -Mode investigation).
+
+## Milestone 8 — Code actions ✅
+Problem: clangd's only quick fix for unknown types is `#include`; users want
+forward declarations and module-level fixes like Rider.
+
+- [x] "Forward declare 'X'" code action for unknown-type diagnostics
+      (inserts `class X;` after the include block).
+- [x] Engine symbol → module resolver (`src/unreal/symbolSearch.ts`):
+      lazy basename index of `Engine/Source` + `Engine/Plugins`, derives
+      owning module + plugin from UE directory layout.
+- [x] Quick fix: add missing module to `.Build.cs`
+      (`PublicDependencyModuleNames`, handles AddRange/Add/bare forms).
+- [x] Quick fix: enable required plugin in `.uproject` when the module's
+      plugin isn't enabled (e.g. GameplayAbilities for GAS types).
+- [x] Master toggle `uconnect.ueQuickFixes` (default true).
+- [ ] Distinguish "module missing" vs "plugin disabled" vs "type genuinely
+      unknown" in the action labels/descriptions (partial: separate actions
+      are offered; ordering could be smarter).
+
 ## Post-release backlog (future phases)
 - Blueprint↔C++ navigation, reflection-aware inspections, asset browser
 - Live Coding integration, Editor comms, Output Log integration

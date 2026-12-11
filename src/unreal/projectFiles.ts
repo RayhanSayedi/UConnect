@@ -1,0 +1,106 @@
+import * as fs from 'fs';
+import * as path from 'path';
+
+/** Locate the project's primary .Build.cs file. */
+export function findBuildCsPath(projectDir: string, projectName: string): string | null {
+  const sourceDir = path.join(projectDir, 'Source');
+  const preferred = path.join(sourceDir, projectName, `${projectName}.Build.cs`);
+  if (fs.existsSync(preferred)) return preferred;
+  // Fallback: first *.Build.cs found one level under Source/<Module>/.
+  try {
+    for (const mod of fs.readdirSync(sourceDir, { withFileTypes: true })) {
+      if (!mod.isDirectory()) continue;
+      const dir = path.join(sourceDir, mod.name);
+      for (const f of fs.readdirSync(dir)) {
+        if (f.endsWith('.Build.cs')) return path.join(dir, f);
+      }
+    }
+    // Some projects keep Build.cs directly in Source/.
+    for (const f of fs.readdirSync(sourceDir)) {
+      if (f.endsWith('.Build.cs')) return path.join(sourceDir, f);
+    }
+  } catch {
+    // no Source dir
+  }
+  return null;
+}
+
+export type DepScope = 'Public' | 'Private';
+
+/**
+ * Return Build.cs content with `moduleName` added to the given dependency
+ * scope's module list, or null when the edit can't be applied safely.
+ * Handles the common `XDependencyModuleNames.AddRange(new string[] { ... })`
+ * form plus simple `.Add(...)` lists.
+ */
+export function addModuleToBuildCs(content: string, moduleName: string, scope: DepScope): string | null {
+  if (content.includes(`"${moduleName}"`)) return null; // already present
+
+  const listName = `${scope}DependencyModuleNames`;
+  // 1) AddRange(new string[] { ... }) — insert right after the opening brace.
+  const addRangeRe = new RegExp(`${listName}\\.AddRange\\(new string\\[\\]\\s*\\{`);
+  const m = addRangeRe.exec(content);
+  if (m) {
+    const insertAt = m.index + m[0].length;
+    return content.slice(0, insertAt) + ` "${moduleName}",` + content.slice(insertAt);
+  }
+
+  // 2) Existing .Add("...") — append a new .Add line after the last one in that list's block.
+  const addRe = new RegExp(`${listName}\\.Add\\("[^"]*"\\)`, 'g');
+  let last: RegExpExecArray | null = null;
+  let mm: RegExpExecArray | null;
+  while ((mm = addRe.exec(content)) !== null) last = mm;
+  if (last) {
+    const lineEnd = content.indexOf('\n', last.index + last[0].length);
+    const at = lineEnd === -1 ? content.length : lineEnd + 1;
+    const indentMatch = /([ \t]*)$/.exec(content.slice(0, last.index).split('\n').pop() ?? '');
+    const indent = indentMatch?.[1] ?? '\t\t';
+    return content.slice(0, at) + `${indent}${listName}.Add("${moduleName}");\n` + content.slice(at);
+  }
+
+  // 3) No dependency list at all — add one after the base(Target) initializer.
+  const baseRe = /base\(Target\)\s*(:\s*base\(Target\))?\s*\n?\s*\{/;
+  const b = baseRe.exec(content);
+  if (b) {
+    const insertAt = b.index + b[0].length;
+    return content.slice(0, insertAt) + `\n\t\t${listName}.Add("${moduleName}");\n` + content.slice(insertAt);
+  }
+  return null;
+}
+
+export interface UprojectPluginInfo {
+  content: string;
+  plugins: Array<{ Name?: string; Enabled?: boolean }>;
+}
+
+export function readUproject(pathToFile: string): UprojectPluginInfo | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pathToFile, 'utf8')) as { Plugins?: Array<{ Name?: string; Enabled?: boolean }> };
+    return { content: fs.readFileSync(pathToFile, 'utf8'), plugins: parsed.Plugins ?? [] };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Return .uproject JSON text with `pluginName` enabled, or null when the
+ * plugin is already enabled. Preserves tab indentation.
+ */
+export function enablePluginInUproject(uprojectPath: string, pluginName: string): string | null {
+  const raw = fs.readFileSync(uprojectPath, 'utf8');
+  let parsed: { Plugins?: Array<{ Name?: string; Enabled?: boolean }> };
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  parsed.Plugins = parsed.Plugins ?? [];
+  const existing = parsed.Plugins.find((p) => p.Name === pluginName);
+  if (existing) {
+    if (existing.Enabled === true) return null; // already enabled
+    existing.Enabled = true;
+  } else {
+    parsed.Plugins.push({ Name: pluginName, Enabled: true });
+  }
+  return JSON.stringify(parsed, null, '\t');
+}
