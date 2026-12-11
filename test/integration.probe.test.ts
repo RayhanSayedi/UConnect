@@ -58,10 +58,10 @@ describeIf('UConnectProbe integration', () => {
   it('discovers build targets including editor and game', () => {
     const targets = discoverBuildTargets(projectDir);
     const names = targets.map((t) => t.name);
-    expect(names).toContain('UConnectProbeEditorTarget');
-    expect(names).toContain('UConnectProbeTarget');
-    expect(targets.find((t) => t.name === 'UConnectProbeEditorTarget')?.kind).toBe('editor');
-    expect(targets.find((t) => t.name === 'UConnectProbeTarget')?.kind).toBe('game');
+    expect(names).toContain('UConnectProbeEditor');
+    expect(names).toContain('UConnectProbe');
+    expect(targets.find((t) => t.name === 'UConnectProbeEditor')?.kind).toBe('editor');
+    expect(targets.find((t) => t.name === 'UConnectProbe')?.kind).toBe('game');
   });
 
   it('discovers UBT-generated compile databases', () => {

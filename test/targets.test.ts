@@ -33,7 +33,8 @@ describe('targets', () => {
     fs.writeFileSync(path.join(srcDir, 'Other.cs'), 'public class Foo {}');
 
     const targets = discoverBuildTargets(dir);
-    expect(targets.map((t) => t.name)).toEqual(['GameEditorTarget', 'GameTarget']);
+    // UBT target names come from the filename stem, not the C# class name.
+    expect(targets.map((t) => t.name)).toEqual(['GameEditor', 'Game']);
     expect(targets[0]!.kind).toBe('editor');
     expect(targets[1]!.kind).toBe('game');
   });
@@ -47,8 +48,8 @@ describe('targets', () => {
     fs.writeFileSync(path.join(srcDir, 'FooEditor.Target.cs'),
       'public class FooEditorTarget : TargetRules { Type = TargetType.Editor; }');
     const targets = discoverBuildTargets(dir);
-    expect(targets.find((t) => t.name === 'FooTarget')?.kind).toBe('game');
-    expect(targets.find((t) => t.name === 'FooEditorTarget')?.kind).toBe('editor');
+    expect(targets.find((t) => t.name === 'Foo')?.kind).toBe('game');
+    expect(targets.find((t) => t.name === 'FooEditor')?.kind).toBe('editor');
   });
 
   it('returns empty when no Source dir', () => {

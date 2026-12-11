@@ -37,9 +37,13 @@ export function discoverBuildTargets(projectDir: string): BuildTargetInfo[] {
       } catch {
         continue;
       }
-      const classMatch = content.match(/class\s+(\w+Target)\b/);
+      // UBT names targets after the .Target.cs filename stem
+      // (UConnectProbeEditor.Target.cs -> "UConnectProbeEditor"), NOT the
+      // C# class name (UConnectProbeEditorTarget). The class regex is kept
+      // only as a sanity fallback.
       const baseName = f.name.replace(/\.Target\.cs$/, '');
-      const name = classMatch?.[1] ?? `${projectName}${baseName}`;
+      const classMatch = content.match(/class\s+(\w+Target)\b/);
+      const name = baseName || (classMatch?.[1] ?? '').replace(/Target$/, '') || projectName;
       const typeMatch = content.match(/Type\s*=\s*TargetType\.(\w+)/);
       raw.push({ name, type: typeMatch?.[1] });
     }
