@@ -5,6 +5,8 @@ import { buildEnvSnapshot, getWorkspaceContext } from './core/environment';
 import { EnvSnapshot } from './core/types';
 import { ClangdManager } from './clangd/manager';
 import { IndexMonitor } from './clangd/indexMonitor';
+import { BuildDiagnostics } from './build/diagnostics';
+import { BuildHistoryEntry } from './ui/commands';
 import { UbtRunner } from './build/ubt';
 import { UConnectTreeProvider, ViewState } from './ui/views';
 import { UConnectStatusBar } from './ui/statusbar';
@@ -54,6 +56,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const clangdManager = new ClangdManager(context);
   const indexMonitor = new IndexMonitor();
   const ubtRunner = new UbtRunner();
+  const buildDiagnostics = new BuildDiagnostics();
   const statusBar = new UConnectStatusBar();
   const genOutput = vscode.window.createOutputChannel('UConnect GenerateProjectFiles');
   context.subscriptions.push(genOutput);
@@ -61,6 +64,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let snapshot: EnvSnapshot | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
+  const buildHistory: BuildHistoryEntry[] = [];
 
   const getState = (): ViewState => ({
     snapshot,
@@ -69,6 +73,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     isBuilding,
     lastBuildResult,
     index: indexMonitor.getStatus(),
+    buildHistory: [...buildHistory],
   });
 
   const providers: UConnectTreeProvider[] = [];
@@ -125,9 +130,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     buildOutput: outputChannel,
     setLastBuildResult: (s) => { lastBuildResult = s; refreshAll(); statusBar.update(getState()); },
     setIsBuilding: (b) => { isBuilding = b; refreshAll(); statusBar.update(getState()); },
+    buildDiagnostics,
+    addBuildHistory: (entry) => {
+      buildHistory.unshift(entry);
+      if (buildHistory.length > 5) buildHistory.length = 5;
+      refreshAll();
+      statusBar.update(getState());
+    },
     extensionContext: context,
   });
-  context.subscriptions.push(...commandDisposables);
+  context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });
 
   indexMonitor.start();
 

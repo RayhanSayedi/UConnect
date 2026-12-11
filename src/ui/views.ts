@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { EnvSnapshot, EnvIssue } from '../core/types';
 import { IndexStatus } from '../clangd/indexMonitor';
+import { BuildHistoryEntry } from './commands';
 
 export type UcSection = 'overview' | 'engine' | 'toolchain' | 'build' | 'logs';
 
@@ -15,6 +16,7 @@ export interface ViewState {
   isBuilding: boolean;
   lastBuildResult: string | null;
   index: IndexStatus | null;
+  buildHistory: BuildHistoryEntry[];
 }
 
 function item(label: string, opts: Partial<UcTreeItem> = {}): UcTreeItem {
@@ -217,6 +219,14 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
 
     if (state.lastBuildResult) {
       items.push(item(`Last build: ${state.lastBuildResult}`, { iconPath: new vscode.ThemeIcon('check') }));
+    }
+    if (state.buildHistory.length > 0) {
+      items.push(section('Recent Builds', state.buildHistory.map((h) =>
+        item(`${h.target} — ${h.result} (${(h.durationMs / 1000).toFixed(1)}s)`, {
+          description: new Date(h.at).toLocaleTimeString(),
+          iconPath: new vscode.ThemeIcon(h.result === 'success' ? 'check' : h.result === 'cancelled' ? 'debug-disconnect' : 'error'),
+        })
+      )));
     }
 
     const targets = snap?.buildTargets ?? [];

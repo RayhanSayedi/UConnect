@@ -8,6 +8,7 @@ import { ClangdManager } from '../clangd/manager';
 import { installManagedClangd } from '../clangd/install';
 import * as path from 'path';
 import { UbtRunner, pickTarget } from '../build/ubt';
+import { BuildDiagnostics } from '../build/diagnostics';
 import { Logger } from '../core/logger';
 
 const log = new Logger('commands');
@@ -21,7 +22,17 @@ export interface CommandContext {
   buildOutput: vscode.OutputChannel;
   setLastBuildResult: (s: string | null) => void;
   setIsBuilding: (b: boolean) => void;
+  buildDiagnostics: BuildDiagnostics;
+  addBuildHistory: (entry: BuildHistoryEntry) => void;
   extensionContext: vscode.ExtensionContext;
+}
+
+export interface BuildHistoryEntry {
+  target: string;
+  config: string;
+  result: 'success' | 'failed' | 'cancelled';
+  durationMs: number;
+  at: number;
 }
 
 async function ensureProjectAndEngine(ctx: CommandContext): Promise<{ snap: EnvSnapshot; config: UConnectConfig } | null> {
@@ -256,6 +267,7 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<v
   if (confirm !== 'Build') return;
 
   ctx.setIsBuilding(true);
+  ctx.buildDiagnostics.clear();
   try {
     const result = await vscode.window.withProgress(
       {
@@ -272,11 +284,20 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<v
             config,
             kind,
           },
-          undefined,
+          (_channel, text) => ctx.buildDiagnostics.feed(text),
           token,
         );
       },
     );
+    ctx.buildDiagnostics.publish();
+    const outcome = result.success ? 'success' : result.cancelled ? 'cancelled' : 'failed';
+    ctx.addBuildHistory({
+      target: target.name,
+      config: config.buildConfiguration,
+      result: outcome,
+      durationMs: result.durationMs,
+      at: Date.now(),
+    });
     const summary = result.success
       ? `Build succeeded (${(result.durationMs / 1000).toFixed(1)}s)`
       : result.cancelled

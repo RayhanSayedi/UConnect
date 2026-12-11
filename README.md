@@ -1,0 +1,100 @@
+# UConnect
+
+A lightweight, Unreal Engine-focused development environment for VS Code —
+engine discovery, UnrealBuildTool integration, and managed clangd C++
+intelligence. Phase 1 target: fast, reliable Unreal C++ development on Linux.
+
+## Features
+
+- **Unreal project & engine discovery** — finds `.uproject` files, reads
+  `EngineAssociation`, discovers engine installs, resolves UBT /
+  GenerateProjectFiles / bundled clang++ via a versioned engine adapter.
+- **Managed clangd** — UConnect launches and manages its own clangd over LSP
+  (no separate clangd extension needed). Auto-start, restart, status, and an
+  optional managed clangd download.
+- **UConnect-managed compile DB** — normalized copy of UBT's
+  `compileCommands_*.json` under `.vscode/uconnect/` with injected flags
+  (`-std=c++20` by default). User files are never modified.
+- **UBT builds** — Editor/Game target discovery from `*.Target.cs`, streamed
+  build output, cancellation, Problems-panel diagnostics, build history.
+- **Status dashboard** — Activity Bar sidebar (Overview / Engine / Toolchain /
+  Build / Logs), status-bar indicator with live clangd indexing status.
+
+## Install (local VSIX)
+
+```bash
+# from the UConnect repo
+npm install
+npm run compile
+npm run package        # produces uconnect-<version>.vsix
+code --install-extension uconnect-<version>.vsix
+```
+
+Or in VS Code: Extensions view → `...` → *Install from VSIX…*
+
+## Requirements
+
+- VS Code ≥ 1.90, Linux (developed/tested on CachyOS; Windows/macOS paths are
+  stubbed behind platform interfaces).
+- Unreal Engine 5.9 (first tested adapter; other 5.x versions use the same
+  adapter with capability detection).
+- clangd — system install preferred (`/usr/bin/clangd`), or use
+  *UConnect: Install Managed clangd*.
+- .NET SDK bundled with the engine (UBT uses it automatically).
+
+## Quick start
+
+1. Open your `.uproject` folder (or a `.code-workspace` containing it).
+2. UConnect auto-detects project, engine, toolchain, and compile DB (~1 s).
+3. If no compile DB exists: *UConnect: Generate Compilation Database*.
+4. clangd auto-starts when a DB + binary are present (~3 s after activation).
+5. Open a `.cpp`/`.h` — first parse builds the preamble (~15–20 s for
+   UnrealEditor TUs); indexing continues in the background (status bar shows it).
+6. Build: *UConnect: Build Editor* / *UConnect: Build Game*.
+
+## Configuration
+
+All settings live under `uconnect.*` — see `package.json` for the full schema.
+Key ones:
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `engineSearchPaths` | `[]` | Extra dirs to scan for engine installs |
+| `preferredEnginePath` | `""` | Pin an engine root |
+| `clangdPath` | `""` | Explicit clangd binary |
+| `clangdManaged` | `false` | Use UConnect-managed clangd download |
+| `clangdBackgroundIndex` | `true` | Persistent index (disable to save RAM) |
+| `clangdTidy` | `false` | clang-tidy diagnostics |
+| `clangdStandard` | `"c++20"` | Standard injected into managed compile DB |
+| `clangdExtraFlags` | `[]` | Extra flags appended to every DB entry |
+| `autoGenerateCompilationDatabase` | `true` | Auto-generate DB when missing |
+| `buildConfiguration` | `"Development"` | UBT configuration |
+| `logLevel` | `"info"` | UConnect log verbosity |
+
+Project-level generated data lives in `.vscode/uconnect/` (managed compile DB,
+clangd index cache). UConnect never modifies `.clangd`, `.clang-tidy`,
+`.vscode/settings.json`, `tasks.json`, `launch.json`, or UBT-generated files.
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) — layering and design decisions
+- [Roadmap](docs/ROADMAP.md) — milestone status
+- [Performance](docs/PERFORMANCE.md) — measured numbers and tuning
+- [Install guide (CachyOS)](docs/INSTALL.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+
+## Development
+
+```bash
+npm test          # vitest unit + integration tests
+npm run typecheck # strict TS check
+npm run compile   # esbuild bundle -> dist/extension.js
+npm run watch     # rebuild on change
+npm run package   # -> *.vsix
+```
+
+Integration tests against the real fixture run with:
+
+```bash
+UCONNECT_PROBE=/path/to/project npx vitest run
+```
