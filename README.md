@@ -77,11 +77,11 @@ clangd index cache). UConnect never modifies `.clangd`, `.clang-tidy`,
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) — layering and design decisions
-- [Roadmap](docs/ROADMAP.md) — milestone status
-- [Performance](docs/PERFORMANCE.md) — measured numbers and tuning
-- [Install guide (CachyOS)](docs/INSTALL.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- `docs/ARCHITECTURE.md` — layering and design decisions
+- `docs/ROADMAP.md` — milestone status
+- `docs/PERFORMANCE.md` — measured numbers and tuning
+- `docs/INSTALL.md` — CachyOS install guide
+- `docs/TROUBLESHOOTING.md` — troubleshooting guide
 
 ## Development
 
