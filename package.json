@@ -126,6 +126,11 @@
           "default": true,
           "description": "Append -I flags for every engine module/plugin Public and Classes directory to the managed compilation database, so clangd can resolve engine headers even when the owning module isn't a declared dependency (Rider-like visibility)."
         },
+        "uconnect.clangdEngineIndex": {
+          "type": "boolean",
+          "default": false,
+          "description": "Add synthetic compile-DB entries for every engine module/plugin Public+Classes header so clangd's background index covers the whole engine (Rider-like completion for symbols in modules you haven't included yet). WARNING: ~28k extra translation units — first-time indexing takes hours and several GB of index shards on typical hardware. Requires uconnect.clangdEngineIncludes."
+        },
         "uconnect.ueQuickFixes": {
           "type": "boolean",
           "default": true,

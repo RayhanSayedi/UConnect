@@ -207,7 +207,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   if (getConfig().ueQuickFixes) {
     context.subscriptions.push(
       vscode.languages.registerCodeActionsProvider(
-        [{ language: 'cpp' }, { language: 'c' }],
+        // All file documents — filtered by extension inside the provider so
+        // clangd diagnostics are covered regardless of language id quirks.
+        [{ scheme: 'file' }],
         new UConnectCodeActionProvider({
           getSnapshot: () => snapshot,
           getSymbolSearch: () => symbolSearch,

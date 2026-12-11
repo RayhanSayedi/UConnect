@@ -179,3 +179,49 @@ export function centralApiDefines(roots: string[], platformDir: string): string[
 export function includeFlags(dirs: string[]): string[] {
   return dirs.map((d) => `-I${d}`);
 }
+
+const headerCache = new Map<string, string[]>();
+
+/**
+ * All .h/.hpp files under the engine's Public/Classes include dirs —
+ * the set of headers worth indexing for Rider-like completion.
+ * Excludes UHT/Intermediate trees and .generated.h fragments.
+ */
+export function engineHeaderFiles(engineRoot: string, platformDir: string): string[] {
+  const key = `${engineRoot}|${platformDir}`;
+  const cached = headerCache.get(key);
+  if (cached) return cached;
+
+  const start = Date.now();
+  const info = engineIncludeInfo(engineRoot, platformDir);
+  const headers: string[] = [];
+
+  const walk = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (SKIP_DIRS.has(e.name) || e.name.startsWith('.') || e.name === 'UHT') continue;
+        walk(full);
+      } else if (e.isFile() && /\.(h|hpp)$/i.test(e.name) && !e.name.endsWith('.generated.h')) {
+        headers.push(full);
+      }
+    }
+  };
+
+  for (const dir of info.dirs) {
+    // Skip UHT dirs (they live under */Inc/*/UHT) — generated fragments,
+    // not real translation units.
+    if (/[\\/]Inc[\\/]/.test(dir) || dir.endsWith(`${path.sep}UHT`)) continue;
+    walk(dir);
+  }
+
+  headerCache.set(key, headers);
+  log.info(`Engine header files: ${headers.length} in ${Date.now() - start}ms`);
+  return headers;
+}

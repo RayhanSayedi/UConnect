@@ -57,6 +57,11 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     const projectDir = snapshot?.project?.projectDir ?? null;
     const diags = context.diagnostics;
 
+    // Provider is registered for all files — only handle C/C++-ish sources.
+    if (!/\.(h|hh|hpp|hxx|c|cc|cpp|cxx|m|mm|inl|ixx)$/i.test(document.fileName)) {
+      return actions;
+    }
+
     const candidates: Array<{ typeName: string; diag: vscode.Diagnostic }> = [];
     for (const diag of diags) {
       let typeName: string | null = null;
@@ -74,25 +79,33 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     }
     if (candidates.length === 0) return actions;
 
-    log.debug(`code actions requested: ${candidates.map((c) => c.typeName).join(', ')}`);
+    log.info(`UE quick-fix: ${candidates.length} candidate type(s): ${candidates.map((c) => c.typeName).join(', ')}`);
 
+    // Forward-declare actions don't need the search — emit them immediately.
     for (const { typeName, diag } of candidates) {
       const fwd = this.forwardDeclare(document, typeName, diag);
       if (fwd) actions.push(fwd);
+    }
 
-      try {
-        const loc = await withTimeout(
-          this.ctx.getSymbolSearch().find(typeName, projectDir),
-          SEARCH_TIMEOUT_MS,
-        );
-        if (loc?.engineOwned) {
-          actions.push(...(await this.moduleActions(typeName, loc, snapshot, diag)));
-        }
-      } catch (e) {
-        log.warn(`symbol search failed for ${typeName}`, e);
+    // Resolve all candidate types in parallel (first call may build the
+    // engine index — bounded by SEARCH_TIMEOUT_MS).
+    const searches = await Promise.all(
+      candidates.map(({ typeName }) =>
+        withTimeout(this.ctx.getSymbolSearch().find(typeName, projectDir), SEARCH_TIMEOUT_MS)
+          .catch((e) => {
+            log.warn(`symbol search failed for ${typeName}`, e);
+            return null;
+          }),
+      ),
+    );
+
+    for (let i = 0; i < candidates.length; i++) {
+      const loc = searches[i];
+      if (loc?.engineOwned) {
+        actions.push(...(await this.moduleActions(candidates[i]!.typeName, loc, snapshot, candidates[i]!.diag)));
       }
     }
-    log.debug(`code actions returned: ${actions.length}`);
+    log.info(`UE quick-fix: returning ${actions.length} action(s)`);
     return actions;
   }
 

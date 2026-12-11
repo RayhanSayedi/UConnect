@@ -4,7 +4,7 @@ import { Logger } from '../core/logger';
 
 const log = new Logger('compdb.managed');
 
-interface CompileCommandEntry {
+export interface CompileCommandEntry {
   file?: string;
   directory?: string;
   arguments?: string[];
@@ -49,6 +49,7 @@ export function materializeManagedDb(
   sourcePath: string,
   projectDir: string,
   extraFlags: string[],
+  extraEntries: CompileCommandEntry[] = [],
 ): { path: string; entryCount: number } {
   const raw = fs.readFileSync(sourcePath, 'utf8');
   const entries = JSON.parse(raw) as CompileCommandEntry[];
@@ -64,6 +65,7 @@ export function materializeManagedDb(
       entry.command = `${entry.command} ${extraFlags.join(' ')}`;
     }
   }
+  entries.push(...extraEntries);
 
   const destDir = path.join(projectDir, MANAGED_DIR);
   fs.mkdirSync(destDir, { recursive: true });
@@ -86,6 +88,7 @@ export function syncManagedDb(
   projectDir: string,
   sourceDbPath: string,
   extraFlags: string[],
+  extraEntries: CompileCommandEntry[] = [],
 ): { path: string; entryCount: number; refreshed: boolean } | null {
   const dest = managedDbPath(projectDir);
   const flagsChanged = JSON.stringify(readSidecarFlags(projectDir)) !== JSON.stringify(extraFlags);
@@ -102,7 +105,7 @@ export function syncManagedDb(
   }
 
   try {
-    const result = materializeManagedDb(sourceDbPath, projectDir, extraFlags);
+    const result = materializeManagedDb(sourceDbPath, projectDir, extraFlags, extraEntries);
     return { ...result, refreshed: true };
   } catch (e) {
     log.warn(`Failed to materialize managed compile DB from ${sourceDbPath}`, e);

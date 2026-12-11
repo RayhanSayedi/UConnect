@@ -86,6 +86,11 @@ export class ClangdManager {
       }
     }
 
+    // Background-index worker threads (0 = clangd default ≈ #cores).
+    if (config.clangdIndexWorkers > 0) {
+      args.push(`-j=${config.clangdIndexWorkers}`);
+    }
+
     // Keep clangd's own logging modest; full clangd logs go to this channel via LSP.
     args.push('--log=error');
     return args;
