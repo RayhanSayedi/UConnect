@@ -38,6 +38,19 @@ describe('targets', () => {
     expect(targets[1]!.kind).toBe('game');
   });
 
+  it('reads TargetType from file content and scans Source/ root', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-'));
+    const srcDir = path.join(dir, 'Source');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'Foo.Target.cs'),
+      'public class FooTarget : TargetRules { public FooTarget(TargetInfo t) : base(t) { Type = TargetType.Game; } }');
+    fs.writeFileSync(path.join(srcDir, 'FooEditor.Target.cs'),
+      'public class FooEditorTarget : TargetRules { Type = TargetType.Editor; }');
+    const targets = discoverBuildTargets(dir);
+    expect(targets.find((t) => t.name === 'FooTarget')?.kind).toBe('game');
+    expect(targets.find((t) => t.name === 'FooEditorTarget')?.kind).toBe('editor');
+  });
+
   it('returns empty when no Source dir', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-'));
     const p = makeProject(dir);

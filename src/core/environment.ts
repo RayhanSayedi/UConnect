@@ -9,6 +9,7 @@ import { discoverEngines, defaultEngineSearchRoots, isEngineRoot, resolveUbtLaun
 import { discoverBuildTargets } from '../unreal/targets';
 import { detectClangd } from '../clangd/discovery';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
+import { syncManagedDb } from '../compdb/managed';
 import { Logger } from './logger';
 
 const log = new Logger('env');
@@ -136,6 +137,15 @@ export function resolveEngineForProject(
   return { engine: engines[0]!, issues };
 }
 
+/** Flags injected into the managed compile DB: configured standard + extra flags. */
+export function managedDbFlags(config: UConnectConfig): string[] {
+  const flags: string[] = [];
+  const std = config.clangdStandard.trim();
+  if (std) flags.push(`-std=${std}`);
+  flags.push(...config.clangdExtraFlags.filter((f) => f.trim().length > 0));
+  return flags;
+}
+
 /** Assemble a full environment snapshot. */
 export async function buildEnvSnapshot(
   config: UConnectConfig,
@@ -188,8 +198,18 @@ export async function buildEnvSnapshot(
   let compDb = null;
   let rspDir: string | null = null;
   if (project) {
+    // Keep the UConnect-managed normalized DB in sync with the best UBT source.
     const candidates = discoverCompileDatabases(project);
-    compDb = selectCompileDatabase(candidates);
+    const sourceDb = candidates.find((c) => !c.managed) ?? null;
+    if (sourceDb) {
+      const flags = managedDbFlags(config);
+      const synced = syncManagedDb(project.projectDir, sourceDb.path, flags);
+      if (synced?.refreshed) {
+        log.info(`Refreshed managed compile DB (${flags.join(' ') || 'no extra flags'})`);
+      }
+    }
+    const refreshed = discoverCompileDatabases(project);
+    compDb = selectCompileDatabase(refreshed);
     rspDir = findRspDirectory(project.projectDir, project.name);
     if (!compDb) {
       issues.push({

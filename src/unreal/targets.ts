@@ -5,67 +5,86 @@ import { Logger } from '../core/logger';
 
 const log = new Logger('unreal.targets');
 
+interface RawTarget {
+  name: string;
+  type?: string;
+}
+
 /**
- * Discover UBT targets by scanning Source/<Module>/ for *Target.cs files.
- * Unreal target files declare classes like `public class UConnectProbeEditorTarget : TargetRules`.
+ * Discover UBT targets by scanning Source/ for *Target.cs files — both at
+ * Source/<Module>/ and directly under Source/ (Unreal allows both layouts).
+ * The authoritative target type comes from `Type = TargetType.X;` in the file;
+ * name heuristics are only a fallback.
  */
 export function discoverBuildTargets(projectDir: string): BuildTargetInfo[] {
   const sourceDir = path.join(projectDir, 'Source');
-  const targets: BuildTargetInfo[] = [];
-  let modules: fs.Dirent[];
-  try {
-    modules = fs.readdirSync(sourceDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
+  const raw: RawTarget[] = [];
   const projectName = path.basename(projectDir);
 
-  for (const mod of modules) {
-    if (!mod.isDirectory()) continue;
-    const moduleDir = path.join(sourceDir, mod.name);
+  const scanDir = (dir: string) => {
     let files: fs.Dirent[];
     try {
-      files = fs.readdirSync(moduleDir, { withFileTypes: true });
+      files = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
-      continue;
+      return;
     }
     for (const f of files) {
       if (!f.isFile() || !f.name.endsWith('.Target.cs')) continue;
-      const filePath = path.join(moduleDir, f.name);
+      const filePath = path.join(dir, f.name);
       let content: string;
       try {
         content = fs.readFileSync(filePath, 'utf8');
       } catch {
         continue;
       }
-      // Match "class <Name>Target" or fallback to filename minus .Target.cs
       const classMatch = content.match(/class\s+(\w+Target)\b/);
       const baseName = f.name.replace(/\.Target\.cs$/, '');
-      const targetName = classMatch?.[1] ?? `${projectName}${baseName}`;
-      targets.push(classifyTarget(targetName));
+      const name = classMatch?.[1] ?? `${projectName}${baseName}`;
+      const typeMatch = content.match(/Type\s*=\s*TargetType\.(\w+)/);
+      raw.push({ name, type: typeMatch?.[1] });
     }
+  };
+
+  scanDir(sourceDir);
+  try {
+    for (const mod of fs.readdirSync(sourceDir, { withFileTypes: true })) {
+      if (mod.isDirectory()) scanDir(path.join(sourceDir, mod.name));
+    }
+  } catch {
+    // no Source dir
   }
 
-  // De-duplicate and sort: Editor first, then Game, then others.
   const seen = new Set<string>();
-  const unique = targets.filter((t) => {
+  const targets = raw.filter((t) => {
     if (seen.has(t.name)) return false;
     seen.add(t.name);
     return true;
-  });
+  }).map((t) => toBuildTarget(t, projectName));
+
   const order = { editor: 0, game: 1, server: 2, other: 3 } as const;
-  unique.sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
-  log.debug(`Discovered ${unique.length} build target(s): ${unique.map((t) => t.name).join(', ')}`);
-  return unique;
+  targets.sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
+  log.debug(`Discovered ${targets.length} build target(s): ${targets.map((t) => t.name).join(', ')}`);
+  return targets;
 }
 
-function classifyTarget(name: string): BuildTargetInfo {
-  const lower = name.toLowerCase();
+function toBuildTarget(raw: RawTarget, projectName: string): BuildTargetInfo {
   let kind: BuildTargetInfo['kind'] = 'other';
-  if (lower.endsWith('editortarget') || lower.endsWith('editor')) kind = 'editor';
-  else if (lower.endsWith('gametarget') || lower.endsWith('game')) kind = 'game';
-  else if (lower.endsWith('servertarget') || lower.endsWith('server')) kind = 'server';
-  const isPrimary = kind === 'editor';
-  return { name, kind, isPrimary };
+  switch ((raw.type ?? '').toLowerCase()) {
+    case 'editor': kind = 'editor'; break;
+    case 'game': kind = 'game'; break;
+    case 'server': kind = 'server'; break;
+    case 'program': kind = 'other'; break;
+    default:
+      kind = classifyByName(raw.name, projectName);
+  }
+  return { name: raw.name, kind, isPrimary: kind === 'editor' };
+}
+
+function classifyByName(name: string, projectName: string): BuildTargetInfo['kind'] {
+  const lower = name.toLowerCase();
+  if (lower === projectName.toLowerCase()) return 'game';
+  if (lower.endsWith('editortarget') || lower.endsWith('editor')) return 'editor';
+  if (lower.endsWith('gametarget') || lower.endsWith('game')) return 'game';
+  if (lower.endsWith('servertarget') || lower.endsWith('server')) return 'server';
+  return 'other';
 }

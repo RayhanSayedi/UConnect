@@ -10,6 +10,8 @@ export interface UConnectConfig {
   clangdIndexWorkers: number;
   clangdTidy: boolean;
   autoGenerateCompilationDatabase: boolean;
+  clangdStandard: string;
+  clangdExtraFlags: string[];
   buildConfiguration: string;
   logLevel: LogLevel;
 }
@@ -32,6 +34,8 @@ export function getConfig(): UConnectConfig {
     clangdIndexWorkers: workers,
     clangdTidy: read<boolean>('clangdTidy', false),
     autoGenerateCompilationDatabase: read<boolean>('autoGenerateCompilationDatabase', true),
+    clangdStandard: read<string>('clangdStandard', 'c++20'),
+    clangdExtraFlags: read<string[]>('clangdExtraFlags', []),
     buildConfiguration: read<string>('buildConfiguration', 'Development'),
     logLevel: read<LogLevel>('logLevel', 'info'),
   };

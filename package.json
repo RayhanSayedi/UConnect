@@ -104,6 +104,17 @@
           "default": false,
           "description": "Enable clang-tidy checks in clangd. Disabled by default for performance."
         },
+        "uconnect.clangdStandard": {
+          "type": "string",
+          "default": "c++20",
+          "description": "C++ language standard injected into the UConnect-managed compilation database (e.g. c++20, gnu++20). Empty disables injection."
+        },
+        "uconnect.clangdExtraFlags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Additional flags appended to every entry in the UConnect-managed compilation database."
+        },
         "uconnect.autoGenerateCompilationDatabase": {
           "type": "boolean",
           "default": true,

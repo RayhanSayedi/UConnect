@@ -2,12 +2,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CompDbInfo, ProjectInfo } from '../core/types';
 import { Logger } from '../core/logger';
-import { isUprojectFile } from '../unreal/uproject';
+import { MANAGED_DIR, MANAGED_DB_NAME } from './managed';
 
 const log = new Logger('compdb');
-
-export const MANAGED_DIR = path.join('.vscode', 'uconnect');
-export const MANAGED_DB_NAME = 'compile_commands.json';
 
 interface CompileCommandEntry {
   file?: string;
