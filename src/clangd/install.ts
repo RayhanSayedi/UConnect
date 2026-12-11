@@ -60,7 +60,9 @@ export async function resolveClangdDownload(version?: string): Promise<{ url: st
   const body = (await httpsGet(apiUrl)) as Buffer;
   const release = JSON.parse(body.toString('utf8')) as GithubRelease;
   const asset = release.assets.find((a) =>
-    /^clangd-linux-.*x86_64\.tar\.xz$/.test(a.name) || /^clangd-linux-.*amd64\.tar\.xz$/.test(a.name));
+    /^clangd-linux-.*x86_64\.(tar\.xz|zip)$/.test(a.name)
+    || /^clangd-linux-.*amd64\.(tar\.xz|zip)$/.test(a.name)
+    || /^clangd-linux-.*\.zip$/.test(a.name));
   if (!asset) {
     throw new ManagedClangdError(`No Linux x86_64 asset found in release ${release.tag_name}`);
   }
@@ -79,16 +81,19 @@ export async function installManagedClangd(targetBinaryPath: string, version?: s
   log.info(`Downloading clangd ${tag} from ${url}`);
 
   const tmpDir = fs.mkdtempSync(path.join(storageDir, '.clangd-download-'));
-  const archive = path.join(tmpDir, 'clangd.tar.xz');
+  const isZip = /\.zip$/i.test(url);
+  const archive = path.join(tmpDir, isZip ? 'clangd.zip' : 'clangd.tar.xz');
   try {
     await httpsGet(url, archive);
-    // Extract only the clangd binary: tar -xJf archive --wildcards '*/bin/clangd'
+    // Extract only the clangd binary.
     await new Promise<void>((resolve, reject) => {
-      const proc = spawn('tar', ['-xJf', archive, '--wildcards', '*/bin/clangd', '-C', tmpDir], { stdio: 'pipe' });
+      const proc = isZip
+        ? spawn('unzip', ['-o', archive, '*/bin/clangd', 'bin/clangd', '-d', tmpDir], { stdio: 'pipe' })
+        : spawn('tar', ['-xJf', archive, '--wildcards', '*/bin/clangd', '-C', tmpDir], { stdio: 'pipe' });
       let err = '';
       proc.stderr?.on('data', (d) => { err += d.toString(); });
       proc.on('error', reject);
-      proc.on('close', (code) => (code === 0 ? resolve() : reject(new ManagedClangdError(`tar exited ${code}: ${err.slice(0, 500)}`))));
+      proc.on('close', (code) => (code === 0 ? resolve() : reject(new ManagedClangdError(`extractor exited ${code}: ${err.slice(0, 500)}`))));
     });
 
     // Locate extracted binary (tar preserves the archive's internal path).
