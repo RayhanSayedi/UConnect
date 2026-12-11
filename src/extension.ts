@@ -19,7 +19,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   logger = new Logger('uconnect');
   logger.setLevel(getConfig().logLevel);
-  logger.addSink({
+  // Route every module logger (env, compdb, clangd, ubt, ...) to the channel.
+  Logger.addGlobalSink({
     append: (level, message, data) => {
       const prefix = level === 'error' ? '$(error)' : level === 'warn' ? '$(warning)' : '';
       let line = `${prefix} ${message}`;

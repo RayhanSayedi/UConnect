@@ -19,19 +19,31 @@ interface GithubRelease {
   assets: Array<{ name: string; browser_download_url: string }>;
 }
 
-function httpsGet(url: string, dest?: string): Promise<Buffer | void> {
+export interface DownloadProgress {
+  received: number;
+  total: number | null;
+}
+
+function httpsGet(url: string, dest?: string, onProgress?: (p: DownloadProgress) => void): Promise<Buffer | void> {
   return new Promise((resolve, reject) => {
     const req = https.get(url, { headers: { 'User-Agent': 'uconnect' } }, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         res.resume();
         const loc = res.headers.location;
         if (!loc) return reject(new ManagedClangdError('Redirect without location'));
-        return resolve(httpsGet(loc, dest));
+        return resolve(httpsGet(loc, dest, onProgress));
       }
       if (res.statusCode !== 200) {
         res.resume();
         return reject(new ManagedClangdError(`HTTP ${res.statusCode} for ${url}`));
       }
+      const totalHeader = res.headers['content-length'];
+      const total = totalHeader ? parseInt(totalHeader, 10) : null;
+      let received = 0;
+      res.on('data', (chunk: Buffer) => {
+        received += chunk.length;
+        onProgress?.({ received, total });
+      });
       if (dest) {
         const out = fs.createWriteStream(dest);
         res.pipe(out);
@@ -44,7 +56,7 @@ function httpsGet(url: string, dest?: string): Promise<Buffer | void> {
       }
     });
     req.on('error', reject);
-    req.setTimeout(120000, () => req.destroy(new ManagedClangdError('Request timed out')));
+    req.setTimeout(300000, () => req.destroy(new ManagedClangdError('Request timed out')));
   });
 }
 
@@ -74,7 +86,11 @@ export async function resolveClangdDownload(version?: string): Promise<{ url: st
  * (e.g. <globalStorage>/clangd). Uses the system `tar` for extraction —
  * no new runtime dependencies.
  */
-export async function installManagedClangd(targetBinaryPath: string, version?: string): Promise<{ path: string; version: string }> {
+export async function installManagedClangd(
+  targetBinaryPath: string,
+  version?: string,
+  onProgress?: (p: DownloadProgress) => void,
+): Promise<{ path: string; version: string }> {
   const storageDir = path.dirname(targetBinaryPath);
   fs.mkdirSync(storageDir, { recursive: true });
   const { url, tag } = await resolveClangdDownload(version);
@@ -84,21 +100,31 @@ export async function installManagedClangd(targetBinaryPath: string, version?: s
   const isZip = /\.zip$/i.test(url);
   const archive = path.join(tmpDir, isZip ? 'clangd.zip' : 'clangd.tar.xz');
   try {
-    await httpsGet(url, archive);
-    // Extract only the clangd binary.
-    await new Promise<void>((resolve, reject) => {
+    await httpsGet(url, archive, onProgress);
+    const archiveSize = fs.statSync(archive).size;
+    log.info(`Downloaded ${(archiveSize / 1024 / 1024).toFixed(1)} MB`);
+    // Extract only the clangd binary. unzip exits non-zero (e.g. 11) when any
+    // pattern doesn't match even if others extracted fine — success is
+    // determined by finding the binary below, not the exit code.
+    const extractResult = await new Promise<{ code: number | null; err: string }>((resolve) => {
       const proc = isZip
         ? spawn('unzip', ['-o', archive, '*/bin/clangd', 'bin/clangd', '-d', tmpDir], { stdio: 'pipe' })
         : spawn('tar', ['-xJf', archive, '--wildcards', '*/bin/clangd', '-C', tmpDir], { stdio: 'pipe' });
       let err = '';
       proc.stderr?.on('data', (d) => { err += d.toString(); });
-      proc.on('error', reject);
-      proc.on('close', (code) => (code === 0 ? resolve() : reject(new ManagedClangdError(`extractor exited ${code}: ${err.slice(0, 500)}`))));
+      proc.on('error', (e) => resolve({ code: null, err: e.message }));
+      proc.on('close', (code) => resolve({ code, err }));
     });
+    if (extractResult.code === null) {
+      throw new ManagedClangdError(`extractor failed to start: ${extractResult.err}`);
+    }
+    if (extractResult.err.trim()) log.debug(`extractor stderr: ${extractResult.err.slice(0, 300)}`);
 
     // Locate extracted binary (tar preserves the archive's internal path).
     const found = findFile(tmpDir, 'clangd');
-    if (!found) throw new ManagedClangdError('clangd binary not found inside archive');
+    if (!found) {
+      throw new ManagedClangdError(`clangd binary not found inside archive (extractor exit ${extractResult.code}: ${extractResult.err.slice(0, 300)})`);
+    }
 
     fs.copyFileSync(found, targetBinaryPath);
     fs.chmodSync(targetBinaryPath, 0o755);

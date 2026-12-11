@@ -128,7 +128,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
   disposables.push(vscode.commands.registerCommand('uconnect.installManagedClangd', async () => {
     const ok = await vscode.window.showWarningMessage(
-      'Download the latest clangd release binary (~50 MB) from GitHub into UConnect global storage?',
+      'Download the latest clangd release binary (~120 MB) from GitHub into UConnect global storage?',
       { modal: true },
       'Download'
     );
@@ -137,7 +137,14 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     try {
       const result = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'UConnect: downloading clangd…', cancellable: false },
-        () => installManagedClangd(target),
+        (progress) => installManagedClangd(target, undefined, (p) => {
+          if (p.total) {
+            const pct = Math.round((p.received / p.total) * 100);
+            progress.report({ message: `${pct}% (${(p.received / 1024 / 1024).toFixed(0)} / ${(p.total / 1024 / 1024).toFixed(0)} MB)` });
+          } else {
+            progress.report({ message: `${(p.received / 1024 / 1024).toFixed(0)} MB downloaded` });
+          }
+        }),
       );
       const enable = await vscode.window.showInformationMessage(
         `Installed managed clangd (${result.version}). Enable it in UConnect settings?`,

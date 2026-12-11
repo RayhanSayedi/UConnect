@@ -29,6 +29,13 @@ export class ConsoleSink implements LoggerSink {
 }
 
 export class Logger {
+  /** Sinks shared by every Logger instance (e.g. the VS Code output channel). */
+  private static globalSinks: LoggerSink[] = [];
+
+  static addGlobalSink(sink: LoggerSink): void {
+    Logger.globalSinks.push(sink);
+  }
+
   private sinks: LoggerSink[] = [];
   private level: LogLevel = 'info';
 
@@ -45,7 +52,7 @@ export class Logger {
   private emit(level: LogLevel, message: string, data?: unknown): void {
     if (LEVEL_ORDER[level] < LEVEL_ORDER[this.level]) return;
     const prefixed = `[${this.name}] ${message}`;
-    for (const sink of this.sinks) {
+    for (const sink of [...this.sinks, ...Logger.globalSinks]) {
       try {
         sink.append(level, prefixed, data);
       } catch {
