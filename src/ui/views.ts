@@ -16,7 +16,17 @@ export interface ViewState {
 }
 
 function item(label: string, opts: Partial<UcTreeItem> = {}): UcTreeItem {
-  return new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None) as UcTreeItem;
+  const it = new vscode.TreeItem(
+    label,
+    opts.collapsibleState ?? vscode.TreeItemCollapsibleState.None,
+  ) as UcTreeItem;
+  if (opts.children) it.children = opts.children;
+  if (opts.command) it.command = opts.command;
+  if (opts.description !== undefined) it.description = opts.description;
+  if (opts.iconPath) it.iconPath = opts.iconPath;
+  if (opts.tooltip !== undefined) it.tooltip = opts.tooltip;
+  if (opts.contextValue) it.contextValue = opts.contextValue;
+  return it;
 }
 
 function section(label: string, children: UcTreeItem[]): UcTreeItem {
@@ -159,7 +169,7 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
         iconPath: new vscode.ThemeIcon(state.clangdState === 'running' ? 'pass' : state.clangdState === 'error' ? 'error' : 'circle-outline'),
       }),
       kv('State', state.clangdState),
-      state.clangdError ? item(`Last error: ${state.clangdError}`, { iconPath: new vscode.ThemeIcon('error') }) : null,
+      state.clangdState === 'error' && state.clangdError ? item(`Last error: ${state.clangdError}`, { iconPath: new vscode.ThemeIcon('error') }) : null,
       item('Restart clangd', { command: { command: 'uconnect.restartClangd', title: 'Restart' }, iconPath: new vscode.ThemeIcon('refresh') }),
       item('clangd Status', { command: { command: 'uconnect.clangdStatus', title: 'Status' }, iconPath: new vscode.ThemeIcon('info') }),
     ].filter(Boolean) as UcTreeItem[]));

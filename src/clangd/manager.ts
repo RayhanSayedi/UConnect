@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import path from 'path';
-import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from 'vscode-languageclient/node';
+import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
 import { ClangdInfo, CompDbInfo, EngineInfo } from '../core/types';
 import { UConnectConfig } from '../core/config';
 import { Logger } from '../core/logger';
@@ -103,7 +103,9 @@ export class ClangdManager {
     const serverOptions: ServerOptions = {
       command: params.clangd.path,
       args,
-      transport: TransportKind.stdio,
+      // NOTE: do NOT set transport: TransportKind.stdio — vscode-languageclient
+      // then appends "--stdio" to the argv, which clangd rejects. Omitting
+      // transport already spawns the server over stdio pipes.
       options: { cwd: params.compDb?.directory },
     };
 

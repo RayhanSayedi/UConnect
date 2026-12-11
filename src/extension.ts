@@ -19,9 +19,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   logger = new Logger('uconnect');
   logger.setLevel(getConfig().logLevel);
   logger.addSink({
-    append: (level, message) => {
+    append: (level, message, data) => {
       const prefix = level === 'error' ? '$(error)' : level === 'warn' ? '$(warning)' : '';
-      outputChannel.appendLine(`${prefix} ${message}`);
+      let line = `${prefix} ${message}`;
+      if (data !== undefined) {
+        if (data instanceof Error) {
+          line += ` — ${data.message}\n${data.stack ?? ''}`;
+        } else {
+          try { line += ` — ${JSON.stringify(data)}`; } catch { line += ` — ${String(data)}`; }
+        }
+      }
+      outputChannel.appendLine(line);
     },
   });
 
