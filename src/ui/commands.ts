@@ -274,7 +274,6 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       'shutdown or restart loses everything just the same.',
       { modal: true },
       'Stop Build',
-      'Keep Building',
     );
     if (proceed !== 'Stop Build') return;
     stopEngineIndexBuild(engine);
