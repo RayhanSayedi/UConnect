@@ -158,10 +158,10 @@
         },
         "uconnect.engineIndexThreads": {
           "type": "number",
-          "default": 2,
+          "default": 4,
           "minimum": 0,
           "maximum": 16,
-          "description": "Worker threads for the engine index build (clangd-indexer --execute-concurrency). Each worker is a full clang instance using ~2-3 GB on engine headers — keep low on machines with <=16 GB RAM. 0 = quarter of CPU cores, capped at 4. The build runs at low OS priority on Linux."
+          "description": "Worker threads for the engine index build (clangd-indexer --execute-concurrency). Each worker is a full clang instance using ~2-3 GB on engine headers — on <=16 GB machines prefer 2-3 and close other apps. 0 = all CPU cores, capped at 8. The build runs at low OS priority on Linux."
         },
         "uconnect.ueQuickFixes": {
           "type": "boolean",

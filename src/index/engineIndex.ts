@@ -133,6 +133,9 @@ export function engineIndexFlags(
   const platformDir = platformDirName(info);
   const includeInfo = engineIncludeInfo(engine.rootPath, platformDir);
   const dirs = [
+    // Engine/Source root resolves "Runtime/..." includes (CoreRedirects'
+    // PM-k.h, Launch/Resources/Version.h, ...) that UBT also puts on the path.
+    path.join(engine.rootPath, 'Engine', 'Source'),
     ...includeInfo.dirs,
     ...engineUhtDirs(engine.rootPath, platformDir),
   ];
@@ -275,11 +278,12 @@ export async function runEngineIndexBuild(
 
   fs.mkdirSync(path.dirname(p.idxPath), { recursive: true });
   const out = fs.createWriteStream(p.tmpIdxPath);
-  // Each worker is a full clang instance (~2-3 GB on UE headers) — keep the
-  // default conservative; users on big-RAM machines can raise the setting.
+  // Default to all cores (capped at 8); each worker is a full clang
+  // instance (~2-3 GB on UE headers), so very large core counts can OOM
+  // small-RAM machines — users can pin engineIndexThreads lower.
   const threads = config.engineIndexThreads > 0
     ? config.engineIndexThreads
-    : Math.max(1, Math.min(4, Math.floor(os.cpus().length / 4)));
+    : Math.max(1, Math.min(8, os.cpus().length));
 
   const args = [
     '--executor=all-TUs',
