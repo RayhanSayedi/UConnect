@@ -76,8 +76,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const ubtRunner = new UbtRunner();
   const buildDiagnostics = new BuildDiagnostics();
   const statusBar = new UConnectStatusBar();
-  const genOutput = vscode.window.createOutputChannel('UConnect GenerateProjectFiles');
-  context.subscriptions.push(genOutput);
   const managedIndexerDir = path.join(context.globalStorageUri.fsPath, 'clangd-indexer');
 
   let snapshot: EnvSnapshot | null = null;
@@ -429,8 +427,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     refresh,
     clangdManager,
     ubtRunner,
-    genOutput,
-    buildOutput: outputChannel,
+    buildOutput: ubtRunner.channel,
     setLastBuildResult: (s) => { lastBuildResult = s; refreshAll(); statusBar.update(getState()); },
     setIsBuilding: (b) => { isBuilding = b; refreshAll(); statusBar.update(getState()); },
     buildDiagnostics,

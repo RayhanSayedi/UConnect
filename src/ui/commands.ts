@@ -32,7 +32,6 @@ export interface CommandContext {
   refresh: () => Promise<void>;
   clangdManager: ClangdManager;
   ubtRunner: UbtRunner;
-  genOutput: vscode.OutputChannel;
   buildOutput: vscode.OutputChannel;
   setLastBuildResult: (s: string | null) => void;
   setIsBuilding: (b: boolean) => void;
@@ -114,13 +113,13 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     try {
       const result = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'UConnect: generating project files…', cancellable: true },
-        async (_progress, token) => generateCompilationDatabase(engine, project, ctx.genOutput, token),
+        async (_progress, token) => generateCompilationDatabase(engine, project, ctx.buildOutput, token),
       );
       if (result.success) {
         vscode.window.showInformationMessage('UConnect: project files generated. Refreshing environment…');
         await ctx.refresh();
       } else {
-        vscode.window.showErrorMessage(`UConnect: GenerateProjectFiles failed (exit ${result.exitCode}). See "UConnect GenerateProjectFiles" output.`);
+        vscode.window.showErrorMessage(`UConnect: GenerateProjectFiles failed (exit ${result.exitCode}). See "UConnect Build" output.`);
       }
     } catch (e) {
       vscode.window.showErrorMessage(`UConnect: generation failed: ${e instanceof Error ? e.message : e}`);
@@ -273,8 +272,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       'so the next build starts from scratch.\n\n' +
       'Note: Pausing does NOT protect progress. A paused build that is killed by a PC ' +
       'shutdown or restart loses everything just the same.',
-      { modal: true },
       'Stop Build',
+      'Keep Building',
     );
     if (proceed !== 'Stop Build') return;
     stopEngineIndexBuild(engine);
@@ -385,7 +384,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       // Note: createOutputChannel with an existing name returns the same channel.
     } else {
       // show quick pick of known channels
-      const names = ['UConnect', 'UConnect clangd', 'UConnect Build', 'UConnect GenerateProjectFiles'];
+      const names = ['UConnect', 'UConnect clangd', 'UConnect Build'];
       vscode.window.showQuickPick(names, { placeHolder: 'Select log channel' }).then((n) => {
         if (n) vscode.window.createOutputChannel(n).show();
       });

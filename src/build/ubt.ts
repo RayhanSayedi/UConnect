@@ -41,6 +41,11 @@ export class UbtRunner {
     this.outputChannel = vscode.window.createOutputChannel('UConnect Build');
   }
 
+  /** The shared "UConnect Build" output channel (UBT builds + GenerateProjectFiles). */
+  get channel(): vscode.OutputChannel {
+    return this.outputChannel;
+  }
+
   get isBuilding(): boolean {
     return this.current !== null;
   }

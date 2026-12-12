@@ -351,7 +351,6 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
       item('UConnect (main log)', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect'] }, iconPath: new vscode.ThemeIcon('output') }),
       item('UConnect clangd', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect clangd'] }, iconPath: new vscode.ThemeIcon('output') }),
       item('UConnect Build', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect Build'] }, iconPath: new vscode.ThemeIcon('output') }),
-      item('UConnect GenerateProjectFiles', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect GenerateProjectFiles'] }, iconPath: new vscode.ThemeIcon('output') }),
       item('Show Diagnostics', { command: { command: 'uconnect.showDiagnostics', title: 'Diagnostics' }, iconPath: new vscode.ThemeIcon('list-unordered') }),
     ];
   }
