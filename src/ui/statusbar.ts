@@ -27,9 +27,11 @@ export class UConnectStatusBar {
       this.item.text = '$(tools) UConnect: building';
     } else if (state.engineIndexBuilding) {
       const b = state.engineIndexBuilding;
-      this.item.text = b.total > 0
-        ? `$(sync~spin) UConnect: engine index ${b.done}/${b.total}`
-        : '$(sync~spin) UConnect: engine index';
+      this.item.text = b.paused
+        ? '$(debug-pause) UConnect: engine index paused'
+        : b.total > 0
+          ? `$(sync~spin) UConnect: engine index ${b.done}/${b.total}`
+          : '$(sync~spin) UConnect: engine index';
     } else if (state.index?.indexing) {
       this.item.text = `$(sync~spin) UConnect indexing (${state.index.fileCount})`;
     } else if (state.clangdState === 'running') {

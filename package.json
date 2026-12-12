@@ -69,6 +69,9 @@
       { "command": "uconnect.installManagedClangd", "title": "UConnect: Install Managed clangd", "category": "UConnect" },
       { "command": "uconnect.installClangdIndexer", "title": "UConnect: Install clangd-indexer", "category": "UConnect" },
       { "command": "uconnect.buildEngineIndex", "title": "UConnect: Build Engine Index", "category": "UConnect" },
+      { "command": "uconnect.pauseEngineIndex", "title": "UConnect: Pause Engine Index", "category": "UConnect" },
+      { "command": "uconnect.resumeEngineIndex", "title": "UConnect: Resume Engine Index", "category": "UConnect" },
+      { "command": "uconnect.stopEngineIndex", "title": "UConnect: Stop Engine Index", "category": "UConnect" },
       { "command": "uconnect.rebuildGameIndex", "title": "UConnect: Rebuild Game Index", "category": "UConnect" },
       { "command": "uconnect.rebuildDeclIndex", "title": "UConnect: Rebuild Declaration Index", "category": "UConnect" },
       { "command": "uconnect.applyTypeFix", "title": "UConnect: Apply Type Fix", "category": "UConnect" }

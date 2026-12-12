@@ -35,7 +35,8 @@ export function readEngineVersion(engineRoot: string): Pick<EngineInfo, 'version
     const major = data.MajorVersion ?? 0;
     const minor = data.MinorVersion ?? 0;
     const patch = data.PatchVersion ?? 0;
-    const version = `${major}.${minor}${patch ? `.${patch}` : ''}`;
+    // PatchVersion 0 is a real version component (UE 5.9.0), not "absent".
+    const version = `${major}.${minor}${data.PatchVersion !== undefined ? `.${patch}` : ''}`;
     return {
       version,
       major,

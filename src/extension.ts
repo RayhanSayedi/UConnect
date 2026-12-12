@@ -79,7 +79,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const declIndexStoragePath = path.join(context.globalStorageUri.fsPath, 'type_index.json');
   let declIndexStats: { count: number } | null = null;
   let requirements: RequirementCheck[] = [];
-  let engineIndexProgress: { done: number; total: number } | null = null;
+  let engineIndexProgress: { done: number; total: number; paused?: boolean } | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
   const buildHistory: BuildHistoryEntry[] = [];
@@ -336,6 +336,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       refreshAll();
       statusBar.update(getState());
     },
+    getEngineIndexProgress: () => engineIndexProgress,
     rebuildDeclIndex: async () => {
       try { fs.rmSync(declIndexStoragePath, { force: true }); } catch { /* ignore */ }
       declIndex = new DeclarationIndex(indexedEngineRoot, indexedProjectDir, declIndexStoragePath);

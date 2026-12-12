@@ -259,6 +259,47 @@ export interface EngineIndexBuildResult {
 
 const PROGRESS_RE = /\[(\d+)\/(\d+)\]/;
 
+// ── Active build control (pause/resume/cancel) ─────────────────────
+// SIGSTOP/SIGCONT freeze the whole indexer process (workers are threads,
+// not subprocesses, so one signal covers everything).
+let activeBuild: { proc: ReturnType<typeof spawn>; paused: boolean } | null = null;
+let buildCancelRequested = false;
+
+export function engineIndexBuildActive(): boolean {
+  return activeBuild !== null;
+}
+
+export function engineIndexBuildPaused(): boolean {
+  return activeBuild?.paused ?? false;
+}
+
+export function pauseEngineIndexBuild(): boolean {
+  if (!activeBuild || activeBuild.paused) return false;
+  try {
+    activeBuild.proc.kill('SIGSTOP');
+    activeBuild.paused = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resumeEngineIndexBuild(): boolean {
+  if (!activeBuild?.paused) return false;
+  try {
+    activeBuild.proc.kill('SIGCONT');
+    activeBuild.paused = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function cancelEngineIndexBuild(): void {
+  buildCancelRequested = true;
+  try { activeBuild?.proc.kill('SIGTERM'); } catch { /* ignore */ }
+}
+
 /**
  * Run clangd-indexer over the prepared engine DB and produce the static
  * .idx file clangd loads via --index-file. Streams stdout to a temp file,
@@ -296,8 +337,10 @@ export async function runEngineIndexBuild(
 
   log.info(`Building engine index: ${indexerPath} ${args.join(' ')} (${headerCount} TUs, ${threads} threads)`);
 
+  buildCancelRequested = false;
   return await new Promise<EngineIndexBuildResult>((resolve, reject) => {
     const proc = spawn(cmd, cmdArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+    activeBuild = { proc, paused: false };
     let stderrTail = '';
     let cancelled = false;
 
@@ -342,11 +385,13 @@ export async function runEngineIndexBuild(
     proc.on('error', (e) => {
       out.destroy();
       fs.rmSync(p.tmpIdxPath, { force: true });
+      activeBuild = null;
       reject(e);
     });
     proc.on('close', (code) => {
+      activeBuild = null;
       out.end(() => {
-        if (cancelled || callbacks.isCancelled?.()) {
+        if (cancelled || buildCancelRequested || callbacks.isCancelled?.()) {
           fs.rmSync(p.tmpIdxPath, { force: true });
           reject(new Error('Engine index build cancelled'));
           return;
@@ -378,9 +423,7 @@ export async function runEngineIndexBuild(
       });
     });
     // Poll cancellation since spawn has no token API.
-    const cancelTimer = callbacks.isCancelled
-      ? setInterval(() => { if (callbacks.isCancelled?.()) kill(); }, 500)
-      : null;
+    const cancelTimer = setInterval(() => { if (buildCancelRequested || callbacks.isCancelled?.()) kill(); }, 500);
     cancelTimer?.unref?.();
     proc.on('close', () => { if (cancelTimer) clearInterval(cancelTimer); });
   });

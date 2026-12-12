@@ -19,7 +19,7 @@ export interface ViewState {
   index: IndexStatus | null;
   buildHistory: BuildHistoryEntry[];
   requirements: RequirementCheck[];
-  engineIndexBuilding: { done: number; total: number } | null;
+  engineIndexBuilding: { done: number; total: number; paused?: boolean } | null;
   declIndexStats: { count: number } | null;
 }
 
@@ -187,9 +187,17 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
     const engChildren: UcTreeItem[] = [];
     if (state.engineIndexBuilding) {
       const b = state.engineIndexBuilding;
-      engChildren.push(item('Building…', {
+      engChildren.push(item(b.paused ? 'Paused…' : 'Building…', {
         description: b.total > 0 ? `${b.done}/${b.total} TUs` : 'starting',
-        iconPath: new vscode.ThemeIcon('sync~spin'),
+        iconPath: new vscode.ThemeIcon(b.paused ? 'debug-pause' : 'sync~spin'),
+      }));
+      engChildren.push(item(b.paused ? 'Resume Engine Index' : 'Pause Engine Index', {
+        command: { command: b.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex', title: 'Pause/Resume' },
+        iconPath: new vscode.ThemeIcon(b.paused ? 'play' : 'debug-pause'),
+      }));
+      engChildren.push(item('Stop Engine Index', {
+        command: { command: 'uconnect.stopEngineIndex', title: 'Stop' },
+        iconPath: new vscode.ThemeIcon('debug-stop'),
       }));
     } else if (ei) {
       const stateLabel = ei.state === 'ready' ? 'Ready' : ei.state === 'stale' ? 'Stale' : 'Not built';
