@@ -223,7 +223,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       `Build the shared engine index for UE ${engine.version}?\n\n` +
       'This runs clangd-indexer over ~28k engine headers — it can take HOURS on first build. ' +
       'It runs at low priority and the result is shared by every project on this engine.\n\n' +
-      'WARNING: stopping the build, pausing it and then shutting down or restarting the PC, ' +
+      'WARNING: Stopping the build, pausing it and then shutting down or restarting the PC, ' +
       'or a crash will discard ALL progress — the next build starts from scratch.',
       { modal: true },
       existing.state === 'ready' ? 'Rebuild' : 'Build',
@@ -231,14 +231,16 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     if (!proceed) return;
 
     const indexerVersion = await probeToolVersion(indexer).catch(() => null);
+    ctx.clangdManager.logLine(`UConnect: building engine index for ${engine.rootPath} (UE ${engine.version})`);
+    ctx.clangdManager.logLine(`UConnect: indexer — ${indexer} (${indexerVersion ?? 'unknown version'})`);
     log.info(`Building engine index for ${engine.rootPath} (UE ${engine.version})`);
-    log.info(`Indexer: ${indexer} (${indexerVersion ?? 'unknown version'})`);
 
     try {
       // Detached build — survives VS Code restarts; a watcher in
       // extension.ts tracks progress and finalizes the .idx on completion.
       startEngineIndexBuild(engine, indexer, indexerVersion, platform, config, snap.project?.projectDir ?? null);
-      log.info('Engine index build started — it continues even if VS Code restarts. Track progress in the Indexing panel.');
+      ctx.clangdManager.logLine('UConnect: engine index build started — continues across VS Code restarts; progress in the Indexing panel.');
+      log.info('Engine index build started (detached)');
       vscode.window.showInformationMessage('UConnect: engine index build started (runs in background).');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -269,7 +271,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       'Stop the engine index build?\n\n' +
       'ALL progress will be permanently lost — the indexer cannot resume or checkpoint, ' +
       'so the next build starts from scratch.\n\n' +
-      'Note: pausing does NOT protect progress. A paused build that is killed by a PC ' +
+      'Note: Pausing does NOT protect progress. A paused build that is killed by a PC ' +
       'shutdown or restart loses everything just the same.',
       { modal: true },
       'Stop Build',

@@ -50,6 +50,11 @@ export class ClangdManager {
     return { state: this.state, lastError: this.lastError, client: this.client };
   }
 
+  /** Append a UConnect-authored line to the "UConnect clangd" output channel. */
+  logLine(message: string): void {
+    this.outputChannel.appendLine(message);
+  }
+
   /** Build clangd CLI arguments for the current environment. */
   buildArgs(params: ClangdStartParams): string[] {
     const args: string[] = [];
@@ -123,6 +128,7 @@ export class ClangdManager {
 
     const args = this.buildArgs(params);
     log.info(`Starting clangd: ${params.clangd.path} ${args.join(' ')}`);
+    this.outputChannel.appendLine(`UConnect: starting clangd — ${params.clangd.path}`);
 
     const serverOptions: ServerOptions = {
       command: params.clangd.path,
@@ -167,10 +173,12 @@ export class ClangdManager {
       this.state = 'running';
       this.notify();
       log.info('clangd started successfully');
+      this.outputChannel.appendLine('UConnect: clangd started successfully.');
     } catch (e) {
       this.state = 'error';
       this.lastError = e instanceof Error ? e.message : String(e);
       log.error('Failed to start clangd', e);
+      this.outputChannel.appendLine(`UConnect: clangd failed to start — ${this.lastError}`);
       try { await client.stop(); } catch { /* ignore */ }
       this.notify();
       throw e;
