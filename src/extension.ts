@@ -155,6 +155,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       })).catch(() => { /* clangd may not watch these — harmless */ });
     },
     requestEnvRefresh: () => void refresh(),
+    hasThunkDiagnostics: (headerPath) => {
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === headerPath);
+      if (!doc) return false;
+      return vscode.languages.getDiagnostics(doc.uri).some((d) =>
+        /FID_|Unknown type name|type specifier is required/i.test(d.message),
+      );
+    },
   });
   context.subscriptions.push({ dispose: () => uhtService.dispose() });
 

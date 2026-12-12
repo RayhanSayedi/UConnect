@@ -171,6 +171,12 @@ export interface UhtServiceDeps {
   /** Request a full environment refresh (e.g. first overlay creation so the
    *  -ivfsoverlay flag gets injected into the managed compile DB). */
   requestEnvRefresh?: () => void;
+  /**
+   * True when the header's open document still shows thunk-related clangd
+   * diagnostics after an overlay nudge — used to escalate to a clangd
+   * restart when didChangeWatchedFiles doesn't trigger a reparse.
+   */
+  hasThunkDiagnostics?: (headerPath: string) => boolean;
 }
 
 const ANALYZE_DEBOUNCE_MS = 750;
@@ -201,6 +207,7 @@ export class UhtService {
   private overlayActive = false;
   private overlayExisted = false;
   private lastOverlaySig: string | null = null;
+  private overlayCheckTimer: NodeJS.Timeout | null = null;
 
   constructor(deps: UhtServiceDeps) {
     this.deps = deps;
@@ -548,16 +555,40 @@ export class UhtService {
       if (!existedBefore) this.deps.requestEnvRefresh?.();
       // Nudge clangd so it reparses TUs whose virtual .generated.h changed.
       this.deps.nudgeClangd?.(entries.map((e) => e.realPath));
+      this.scheduleOverlayCheck();
     } else if (wasActive) {
       log.debug('UHT overlay: no stale headers left — overlay emptied');
     }
     if (this.overlayActive !== wasActive) this.deps.onChange();
   }
 
+  /**
+   * After an overlay rewrite, clangd may not reparse on its own
+   * (didChangeWatchedFiles doesn't reliably cover Intermediate/ files).
+   * Check shortly after: if thunk diagnostics persist on any stale header,
+   * escalate to the idle-gated clangd restart so squiggles still clear.
+   */
+  private scheduleOverlayCheck(): void {
+    if (!this.deps.hasThunkDiagnostics) return;
+    if (this.overlayCheckTimer) clearTimeout(this.overlayCheckTimer);
+    this.overlayCheckTimer = setTimeout(() => {
+      this.overlayCheckTimer = null;
+      const stillStale = [...this.statuses.values()].filter(
+        (s) => s.verdict === 'stale' && this.deps.hasThunkDiagnostics!(s.path),
+      );
+      if (stillStale.length > 0) {
+        log.debug(`UHT overlay: ${stillStale.length} header(s) still show thunk errors — scheduling clangd restart`);
+        this.restartPending = true;
+        this.scheduleClangdRestart();
+      }
+    }, 1500);
+  }
+
   dispose(): void {
     for (const t of this.analyzeTimers.values()) clearTimeout(t);
     this.analyzeTimers.clear();
     if (this.restartTimer) clearTimeout(this.restartTimer);
+    if (this.overlayCheckTimer) clearTimeout(this.overlayCheckTimer);
   }
 }
 

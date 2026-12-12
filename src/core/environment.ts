@@ -221,7 +221,9 @@ export async function buildEnvSnapshot(
       // reads virtual .generated.h copies that alias line-shifted FID_* thunks.
       if (config.generatedHeaderOverlay && project) {
         const yaml = uhtOverlayYamlPath(project.projectDir);
-        if (fs.existsSync(yaml)) flags.push(`-ivfsoverlay=${yaml}`);
+        // NOTE: clang does NOT accept "-ivfsoverlay=<path>" — the '=' becomes
+        // part of the filename. It must be two separate arguments.
+        if (fs.existsSync(yaml)) flags.push('-ivfsoverlay', yaml);
       }
       if (config.clangdEngineIncludes && engine) {
         // Rider-like visibility: resolve headers from engine modules/plugins
