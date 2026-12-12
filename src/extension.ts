@@ -92,6 +92,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const buildHistory: BuildHistoryEntry[] = [];
   const notifiedMissingGen = new Set<string>();
   let genHeaderBuildTimer: NodeJS.Timeout | null = null;
+  let missingGenTimer: NodeJS.Timeout | null = null;
   let lastGenHeaderSig: string | null = null;
   let dbRefreshRestartTimer: NodeJS.Timeout | null = null;
   let lastEditAt = 0;
@@ -159,7 +160,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === headerPath);
       if (!doc) return false;
       return vscode.languages.getDiagnostics(doc.uri).some((d) =>
-        /FID_|Unknown type name|type specifier is required/i.test(d.message),
+        /generated\.h.*(not found|no such file)|FID_|Unknown type name|type specifier is required/i.test(d.message),
       );
     },
   });
@@ -362,7 +363,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeWorkspaceFolders(() => void refresh()),
     // Detect missing .generated.h (new UCLASS headers before UHT has run)
     // and offer to build so reflection headers get generated.
-    vscode.languages.onDidChangeDiagnostics(() => {
+    // Debounced: clangd can transiently report file-not-found while UHT is
+    // mid-regeneration or the VFS overlay is being swapped — only act on
+    // diagnostics that persist.
+    const scanMissingGen = (): Set<string> => {
       const missing = new Set<string>();
       for (const [uri, diags] of vscode.languages.getDiagnostics()) {
         for (const d of diags) {
@@ -371,45 +375,61 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
         }
       }
-      for (const key of missing) {
-        if (notifiedMissingGen.has(key)) continue;
-        notifiedMissingGen.add(key);
-        const uri = vscode.Uri.parse(key);
-        vscode.window.showWarningMessage(
-          `UConnect: ${uri.path.split('/').pop()} includes a .generated.h that doesn't exist yet — UHT hasn't run for this header.`,
-          'Build Editor Target',
-          'Dismiss',
-        ).then((choice) => {
-          if (choice === 'Build Editor Target') {
-            vscode.commands.executeCommand('uconnect.buildEditor');
-          }
-        });
-      }
-      // Clear notifications for files that no longer have the problem.
-      for (const key of [...notifiedMissingGen]) {
-        if (!missing.has(key)) notifiedMissingGen.delete(key);
-      }
-
-      // Auto-build (debounced, once per missing-file set) so UHT generates
-      // .generated.h and the squiggles clear without a manual build.
-      if (missing.size === 0) {
-        lastGenHeaderSig = null;
-      } else if (getConfig().autoBuildOnMissingGeneratedHeader && !isBuilding) {
-        const sig = [...missing].sort().join('|');
-        if (sig !== lastGenHeaderSig) {
-          lastGenHeaderSig = sig;
-          if (genHeaderBuildTimer) clearTimeout(genHeaderBuildTimer);
-          genHeaderBuildTimer = setTimeout(() => {
-            genHeaderBuildTimer = null;
-            if (!isBuilding && snapshot?.buildTargets && snapshot.buildTargets.length > 0) {
-              vscode.window.setStatusBarMessage(
-                'UConnect: building to generate missing .generated.h headers…', 8000,
-              );
-              void vscode.commands.executeCommand('uconnect.buildEditor');
+      return missing;
+    };
+    vscode.languages.onDidChangeDiagnostics(() => {
+      if (missingGenTimer) clearTimeout(missingGenTimer);
+      missingGenTimer = setTimeout(() => {
+        missingGenTimer = null;
+        const missing = scanMissingGen();
+        for (const key of missing) {
+          if (notifiedMissingGen.has(key)) continue;
+          notifiedMissingGen.add(key);
+          const uri = vscode.Uri.parse(key);
+          vscode.window.showWarningMessage(
+            `UConnect: ${uri.path.split('/').pop()} includes a .generated.h that doesn't exist yet — UHT hasn't run for this header.`,
+            'Build Editor Target',
+            'Dismiss',
+          ).then((choice) => {
+            if (choice === 'Build Editor Target') {
+              vscode.commands.executeCommand('uconnect.buildEditor');
             }
-          }, 3000);
+          });
         }
-      }
+        // Clear notifications for files that no longer have the problem.
+        for (const key of [...notifiedMissingGen]) {
+          if (!missing.has(key)) notifiedMissingGen.delete(key);
+        }
+
+        // Auto-build (once per missing-file set) so UHT generates
+        // .generated.h and the squiggles clear without a manual build.
+        // Skipped when auto-UHT is enabled — UhtService already regenerates
+        // missing headers via the editor-target fallback, and a full UBT
+        // build would be redundant churn.
+        if (missing.size === 0) {
+          lastGenHeaderSig = null;
+        } else if (
+          getConfig().autoBuildOnMissingGeneratedHeader &&
+          !getConfig().autoRefreshGeneratedHeaders &&
+          !uhtService.status().uhtRunning &&
+          !isBuilding
+        ) {
+          const sig = [...missing].sort().join('|');
+          if (sig !== lastGenHeaderSig) {
+            lastGenHeaderSig = sig;
+            if (genHeaderBuildTimer) clearTimeout(genHeaderBuildTimer);
+            genHeaderBuildTimer = setTimeout(() => {
+              genHeaderBuildTimer = null;
+              if (!isBuilding && snapshot?.buildTargets && snapshot.buildTargets.length > 0) {
+                vscode.window.setStatusBarMessage(
+                  'UConnect: building to generate missing .generated.h headers…', 8000,
+                );
+                void vscode.commands.executeCommand('uconnect.buildEditor');
+              }
+            }, 3000);
+          }
+        }
+      }, 4000);
     }),
     // UHT staleness: watch project Source headers for reflection-thunk drift.
     // Buffer-based (works with autosave); analysis is debounced inside UhtService.

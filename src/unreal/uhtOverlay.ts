@@ -354,24 +354,19 @@ export function writeOverlayFiles(projectDir: string, entries: OverlayEntry[]): 
   fs.mkdirSync(filesDir, { recursive: true });
 
   const roots: Array<{ type: string; name: string; 'external-contents': string }> = [];
-  const wanted = new Set<string>();
   for (const e of entries) {
     const hash = crypto.createHash('sha1').update(e.realPath).digest('hex').slice(0, 16);
     const virtPath = path.join(filesDir, `${hash}.generated.h`);
-    wanted.add(virtPath);
     const tmp = `${virtPath}.tmp`;
     fs.writeFileSync(tmp, e.virtualContent);
     fs.renameSync(tmp, virtPath);
     roots.push({ type: 'file', name: e.realPath, 'external-contents': virtPath });
   }
 
-  // Prune virtual copies no longer referenced.
-  try {
-    for (const f of fs.readdirSync(filesDir)) {
-      const full = path.join(filesDir, f);
-      if (!wanted.has(full)) fs.rmSync(full, { force: true });
-    }
-  } catch { /* ignore */ }
+  // NOTE: virtual copies are intentionally NOT pruned. clangd may hold an
+  // overlay yaml snapshot referencing them; deleting the file turns a
+  // resolvable include into "file not found" until the next clangd restart.
+  // Files are a few KB each and hash-named, so accumulation is negligible.
 
   const yamlPath = uhtOverlayYamlPath(projectDir);
   const yaml = JSON.stringify({
