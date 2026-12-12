@@ -12,6 +12,7 @@ import { UConnectTreeProvider, ViewState } from './ui/views';
 import { UConnectStatusBar } from './ui/statusbar';
 import { registerCommands } from './ui/commands';
 import { UConnectCodeActionProvider } from './ui/codeActions';
+import { UConnectCodeLensProvider } from './ui/codeLens';
 import { EngineSymbolSearch } from './unreal/symbolSearch';
 
 let outputChannel: vscode.OutputChannel;
@@ -216,7 +217,40 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }),
       ),
     );
+    logger.info('UE quick-fix code action provider registered');
   }
+
+  // Inline "UConnect: fix <Type>" lenses — guaranteed-visible quick fixes.
+  context.subscriptions.push(
+    vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], new UConnectCodeLensProvider()),
+    vscode.commands.registerCommand('uconnect.applyTypeFix', async (uri: vscode.Uri, line: number, typeName: string) => {
+      try {
+        const range = new vscode.Range(line, 0, line, 0);
+        const res = await vscode.commands.executeCommand(
+          'vscode.executeCodeActionProvider', uri, range, vscode.CodeActionKind.QuickFix,
+        ) as { actions?: vscode.CodeAction[] } | vscode.CodeAction[];
+        const actions = Array.isArray(res) ? res : res?.actions ?? [];
+        const mine = actions.filter((a) => a.title.includes(typeName));
+        if (mine.length === 0) {
+          vscode.window.showInformationMessage(`UConnect: no fixes found for ${typeName}`);
+          return;
+        }
+        const pick = await vscode.window.showQuickPick(
+          mine.map((a) => ({ label: a.title, action: a })),
+          { placeHolder: `UConnect fixes for ${typeName}` },
+        );
+        if (!pick) return;
+        const a = pick.action;
+        if (a.edit) await vscode.workspace.applyEdit(a.edit);
+        if (a.command) {
+          await vscode.commands.executeCommand(a.command.command, ...(a.command.arguments ?? []));
+        }
+      } catch (e) {
+        logger.error('applyTypeFix failed', e);
+        vscode.window.showErrorMessage(`UConnect: quick fix failed: ${e instanceof Error ? e.message : e}`);
+      }
+    }),
+  );
 
   const commandDisposables = registerCommands({
     getSnapshot: () => snapshot,

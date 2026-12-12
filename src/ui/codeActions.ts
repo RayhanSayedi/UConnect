@@ -13,9 +13,9 @@ const log = new Logger('ui.codeactions');
 //   "use of undeclared identifier 'X'"        — template args / other contexts
 // The second form also fires for variables/functions, so we only treat
 // UE-type-looking identifiers (U/A/F/E/I prefix + uppercase) as types there.
-const UNKNOWN_TYPE_RE = /unknown type name '([A-Za-z_]\w*)'/;
-const UNDECLARED_RE = /use of undeclared identifier '([A-Za-z_]\w*)'/;
-const UE_TYPE_RE = /^[UAFEI][A-Z]/;
+export const UNKNOWN_TYPE_RE = /unknown type name '([A-Za-z_]\w*)'/;
+export const UNDECLARED_RE = /use of undeclared identifier '([A-Za-z_]\w*)'/;
+export const UE_TYPE_RE = /^[UAFEI][A-Z]/;
 
 const SEARCH_TIMEOUT_MS = 5000;
 

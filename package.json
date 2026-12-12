@@ -62,7 +62,8 @@
       { "command": "uconnect.showDiagnostics", "title": "UConnect: Show Diagnostics", "category": "UConnect" },
       { "command": "uconnect.clangdStatus", "title": "UConnect: clangd Status", "category": "UConnect" },
       { "command": "uconnect.showQuickPick", "title": "UConnect: Quick Pick", "category": "UConnect" },
-      { "command": "uconnect.installManagedClangd", "title": "UConnect: Install Managed clangd", "category": "UConnect" }
+      { "command": "uconnect.installManagedClangd", "title": "UConnect: Install Managed clangd", "category": "UConnect" },
+      { "command": "uconnect.applyTypeFix", "title": "UConnect: Apply Type Fix", "category": "UConnect" }
     ],
     "configuration": {
       "title": "UConnect",
