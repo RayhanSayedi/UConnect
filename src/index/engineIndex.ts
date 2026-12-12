@@ -73,7 +73,9 @@ export function engineIndexPaths(engine: EngineInfo): EngineIndexPaths {
     dbPath: path.join(workDir, 'compile_commands.json'),
     rspPath: path.join(workDir, 'engine_index.rsp'),
     idxPath,
-    tmpIdxPath: `${idxPath}.tmp-${process.pid}`,
+    // Stable name (no pid) — the detached build must be addressable after
+    // an extension-host restart. Orphans are cleaned by prepareEngineIndexDb.
+    tmpIdxPath: `${idxPath}.tmp`,
     metaPath: `${idxPath}.json`,
   };
 }
@@ -246,7 +248,7 @@ export function userIndexerCandidates(info: PlatformInfo): string[] {
   ];
 }
 
-const PROGRESS_RE = /\[(\d+)\/(\d+)\]/;
+const PROGRESS_RE = /\[(\d+)\/(\d+)\]/g;
 
 export interface EngineIndexBuildState {
   pid: number;
@@ -414,15 +416,23 @@ export function startEngineIndexBuild(
   const { headerCount } = prepareEngineIndexDb(engine, info, projectDir ?? null, config.clangdStandard || 'c++20');
 
   fs.mkdirSync(path.dirname(p.idxPath), { recursive: true });
+  // Remove orphaned temp indexes from previous (possibly crashed) builds.
+  try {
+    for (const f of fs.readdirSync(path.dirname(p.idxPath))) {
+      if (f.startsWith(`${path.basename(p.idxPath)}.tmp`)) {
+        fs.rmSync(path.join(path.dirname(p.idxPath), f), { force: true });
+      }
+    }
+  } catch { /* ignore */ }
   fs.rmSync(p.tmpIdxPath, { force: true });
   fs.rmSync(exitCodePath(p.workDir), { force: true });
 
-  // Default to all cores (capped at 8); each worker is a full clang
-  // instance (~2-3 GB on UE headers), so very large core counts can OOM
-  // small-RAM machines — users can pin engineIndexThreads lower.
+  // Auto mode: all cores capped at 8, but also capped by RAM — each worker
+  // is a full clang instance needing ~3-4 GB on UE headers. On a 16 GB
+  // machine 4 workers + VS Code can OOM; ~4 GB per worker keeps headroom.
   const threads = config.engineIndexThreads > 0
     ? config.engineIndexThreads
-    : Math.max(1, Math.min(8, os.cpus().length));
+    : Math.max(1, Math.min(8, os.cpus().length, Math.floor(os.totalmem() / (4 * 1024 ** 3))));
 
   const args = [
     '--executor=all-TUs',
