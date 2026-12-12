@@ -77,8 +77,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const buildDiagnostics = new BuildDiagnostics();
   const statusBar = new UConnectStatusBar();
   const genOutput = vscode.window.createOutputChannel('UConnect GenerateProjectFiles');
-  const indexOutput = vscode.window.createOutputChannel('UConnect Index');
-  context.subscriptions.push(genOutput, indexOutput);
+  context.subscriptions.push(genOutput);
   const managedIndexerDir = path.join(context.globalStorageUri.fsPath, 'clangd-indexer');
 
   let snapshot: EnvSnapshot | null = null;
@@ -193,15 +192,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // was killed externally (PC reboot, crash — no exit code written), it
     // is auto-restarted a limited number of times.
     (() => {
-      let lastProgressLogAt = 0;
-
-      const appendLogTail = (file: string, lines: number) => {
-        try {
-          const tail = fs.readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines);
-          for (const l of tail) indexOutput.appendLine(l.length > 300 ? `${l.slice(0, 300)}…` : l);
-        } catch { /* log unreadable */ }
-      };
-
       const relaunchEngineIndexBuild = async (eng: EngineInfo): Promise<boolean> => {
         const config = getConfig();
         const platform = getPlatform();
@@ -209,7 +199,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           snapshot?.clangd?.path ?? null, config.clangdIndexerPath, managedIndexerDir, platform,
         );
         if (!indexer) {
-          indexOutput.appendLine('Auto-restart failed: clangd-indexer not found.');
+          logger.warn('engine index auto-restart failed: clangd-indexer not found');
           return false;
         }
         const indexerVersion = await probeToolVersion(indexer).catch(() => null);
@@ -218,7 +208,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           return true;
         } catch (e) {
           logger.warn('engine index auto-restart failed', e);
-          indexOutput.appendLine(`Auto-restart failed: ${e instanceof Error ? e.message : e}`);
           return false;
         }
       };
@@ -241,9 +230,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (fin === 'interrupted') {
               const restarts = st?.restarts ?? 0;
               if (restarts < 3 && await relaunchEngineIndexBuild(eng)) {
-                indexOutput.appendLine(
-                  `Engine index build was interrupted (e.g. by a PC restart) — auto-restarting ` +
-                  `(attempt ${restarts + 1}/3). Note: clangd-indexer cannot resume mid-build, ` +
+                logger.warn(
+                  `Engine index build interrupted (e.g. by a PC restart) — auto-restarting ` +
+                  `(attempt ${restarts + 1}/3). clangd-indexer cannot resume mid-build, ` +
                   'so progress restarts from 0.',
                 );
                 vscode.window.showInformationMessage('UConnect: engine index build interrupted — restarting automatically.');
@@ -253,15 +242,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               }
               discardEngineIndexBuild(eng);
               engineIndexProgress = null;
-              indexOutput.appendLine('Engine index build was interrupted and auto-restart is unavailable — run "UConnect: Build Engine Index" manually.');
-              vscode.window.showWarningMessage('UConnect: engine index build interrupted — see UConnect Index output.');
+              logger.warn('Engine index build interrupted and auto-restart unavailable — run "UConnect: Build Engine Index" manually.');
+              vscode.window.showWarningMessage('UConnect: engine index build interrupted — see UConnect output for details.');
               refreshAll();
               statusBar.update(getState());
               return;
             }
             if (fin === 'done') {
               engineIndexProgress = null;
-              indexOutput.appendLine('Engine index build finished — restarting clangd…');
+              logger.info('Engine index build finished — restarting clangd');
               vscode.window.showInformationMessage('UConnect: engine index built. Restarting clangd…');
               refreshAll();
               statusBar.update(getState());
@@ -281,9 +270,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
             if (fin === 'failed') {
               engineIndexProgress = null;
-              indexOutput.appendLine('Engine index build failed — last indexer log lines:');
-              if (st?.logPath) appendLogTail(st.logPath, 15);
-              vscode.window.showWarningMessage('UConnect: engine index build failed — see UConnect Index output.');
+              logger.warn(`Engine index build failed (exit code in ${st?.exitCodePath ?? 'state file'}) — full log: ${st?.logPath ?? 'indexer.log'}`);
+              vscode.window.showWarningMessage('UConnect: engine index build failed — see UConnect output for details.');
               refreshAll();
               statusBar.update(getState());
               return;
@@ -294,12 +282,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               engineIndexProgress = next;
               refreshAll();
               statusBar.update(getState());
-              // Mirror progress to the output channel, throttled to one
-              // line per 30s — the full indexer log stays in indexer.log.
-              if (next && !next.paused && next.done > 0 && Date.now() - lastProgressLogAt > 30_000) {
-                lastProgressLogAt = Date.now();
-                indexOutput.appendLine(`Engine index: ${next.done}/${next.total} TUs indexed (${Math.round((next.done / next.total) * 100)}%)`);
-              }
             }
           } catch (e) {
             logger.warn('engine index watcher failed', e);
@@ -459,7 +441,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
     extensionContext: context,
     indexMonitor,
-    indexOutput,
     managedIndexerDir,
     setEngineIndexProgress: (p) => {
       engineIndexProgress = p;

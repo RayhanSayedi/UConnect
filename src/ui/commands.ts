@@ -40,7 +40,6 @@ export interface CommandContext {
   addBuildHistory: (entry: BuildHistoryEntry) => void;
   extensionContext: vscode.ExtensionContext;
   indexMonitor: IndexMonitor;
-  indexOutput: vscode.OutputChannel;
   managedIndexerDir: string;
   setEngineIndexProgress: (p: { done: number; total: number; paused?: boolean } | null) => void;
   getEngineIndexProgress?: () => { done: number; total: number; paused?: boolean } | null;
@@ -223,22 +222,25 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const proceed = await vscode.window.showWarningMessage(
       `Build the shared engine index for UE ${engine.version}?\n\n` +
       'This runs clangd-indexer over ~28k engine headers — it can take HOURS on first build. ' +
-      'It runs at low priority and the result is shared by every project on this engine.',
+      'It runs at low priority and the result is shared by every project on this engine.\n\n' +
+      'WARNING: the index cannot be resumed. Stopping the build, pausing it and then shutting ' +
+      'down or restarting the PC, or a crash will discard ALL progress — the next build starts ' +
+      'from scratch.',
       { modal: true },
       existing.state === 'ready' ? 'Rebuild' : 'Build',
+      'Cancel',
     );
-    if (!proceed) return;
+    if (proceed !== (existing.state === 'ready' ? 'Rebuild' : 'Build')) return;
 
     const indexerVersion = await probeToolVersion(indexer).catch(() => null);
-    ctx.indexOutput.show(true);
-    ctx.indexOutput.appendLine(`Building engine index for ${engine.rootPath} (UE ${engine.version})`);
-    ctx.indexOutput.appendLine(`Indexer: ${indexer} (${indexerVersion ?? 'unknown version'})`);
+    log.info(`Building engine index for ${engine.rootPath} (UE ${engine.version})`);
+    log.info(`Indexer: ${indexer} (${indexerVersion ?? 'unknown version'})`);
 
     try {
       // Detached build — survives VS Code restarts; a watcher in
       // extension.ts tracks progress and finalizes the .idx on completion.
       startEngineIndexBuild(engine, indexer, indexerVersion, platform, config, snap.project?.projectDir ?? null);
-      ctx.indexOutput.appendLine('Build started — it continues even if VS Code restarts. Track progress in the Indexing panel.');
+      log.info('Engine index build started — it continues even if VS Code restarts. Track progress in the Indexing panel.');
       vscode.window.showInformationMessage('UConnect: engine index build started (runs in background).');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -266,9 +268,14 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const engine = engineForControl();
     if (!engine || !engineIndexBuildActive(engine)) return;
     const proceed = await vscode.window.showWarningMessage(
-      'Stop the engine index build? All progress is lost — the next build starts from scratch.',
+      'Stop the engine index build?\n\n' +
+      'ALL progress will be permanently lost — the indexer cannot resume or checkpoint, ' +
+      'so the next build starts from scratch.\n\n' +
+      'Note: pausing does NOT protect progress. A paused build that is killed by a PC ' +
+      'shutdown or restart loses everything just the same.',
       { modal: true },
       'Stop Build',
+      'Keep Building',
     );
     if (proceed !== 'Stop Build') return;
     stopEngineIndexBuild(engine);
