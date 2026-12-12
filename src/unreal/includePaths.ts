@@ -32,7 +32,7 @@ function scanApiDefines(dir: string, out: Set<string>): void {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (!SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) scanApiDefines(full, out);
-    } else if (e.isFile() && /^Definitions\..*\.h$/.test(e.name)) {
+    } else if (e.isFile() && /^(?:Shared)?Definitions(?:\..*)?\.h$/.test(e.name)) {
       try {
         const head = fs.readFileSync(full, 'utf8').slice(0, 16384);
         for (const m of head.matchAll(DEFINE_RE)) out.add(`-D${m[1]}=`);

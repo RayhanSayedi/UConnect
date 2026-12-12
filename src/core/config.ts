@@ -49,7 +49,7 @@ export function getConfig(): UConnectConfig {
     clangdEngineIncludes: read<boolean>('clangdEngineIncludes', true),
     clangdEngineStaticIndex: read<boolean>('clangdEngineStaticIndex', true),
     clangdIndexerPath: read<string>('clangdIndexerPath', ''),
-    engineIndexThreads: Math.max(0, Math.min(16, read<number>('engineIndexThreads', 4))),
+    engineIndexThreads: Math.max(0, Math.min(16, read<number>('engineIndexThreads', 2))),
     ueQuickFixes: read<boolean>('ueQuickFixes', true),
     autoGenerateCompilationDatabase: read<boolean>('autoGenerateCompilationDatabase', true),
     clangdStandard: read<string>('clangdStandard', 'c++20'),

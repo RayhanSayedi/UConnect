@@ -10,6 +10,7 @@ import {
   engineHeaderFiles,
   engineIncludeInfo,
   engineUhtDirs,
+  centralApiDefines,
   includeFlags,
   findEngineDefinitionsHeader,
 } from '../unreal/includePaths';
@@ -141,9 +142,14 @@ export function engineIndexFlags(
   if (definitionsHeader) flags.push('-include', definitionsHeader);
   if (standard) flags.push(`-std=${standard}`);
   flags.push(...includeFlags(dirs));
-  // engineIncludeInfo.apiDefines already covers engine AND plugin module
-  // Intermediate/Build trees — centralApiDefines would miss the plugins.
+  // includeInfo.apiDefines covers plugin Intermediate/Build trees, but
+  // engine modules' Definitions.*.h live under Engine/Intermediate — a
+  // sibling of Engine/Source that the include-dir walk never visits.
   flags.push(...includeInfo.apiDefines);
+  flags.push(...centralApiDefines(
+    [path.join(engine.rootPath, 'Engine', 'Intermediate', 'Build')],
+    platformDir,
+  ));
   return { flags, definitionsHeader };
 }
 
@@ -269,9 +275,11 @@ export async function runEngineIndexBuild(
 
   fs.mkdirSync(path.dirname(p.idxPath), { recursive: true });
   const out = fs.createWriteStream(p.tmpIdxPath);
+  // Each worker is a full clang instance (~2-3 GB on UE headers) — keep the
+  // default conservative; users on big-RAM machines can raise the setting.
   const threads = config.engineIndexThreads > 0
     ? config.engineIndexThreads
-    : Math.max(2, Math.min(8, Math.floor(os.cpus().length / 2)));
+    : Math.max(1, Math.min(4, Math.floor(os.cpus().length / 4)));
 
   const args = [
     '--executor=all-TUs',
@@ -295,13 +303,36 @@ export async function runEngineIndexBuild(
     };
 
     proc.stdout?.pipe(out);
+    // clangd-indexer echoes full clang diagnostics to stderr — tens of
+    // thousands of lines with macro backtraces. Forwarding all of them to
+    // the output channel can exhaust extension-host memory on big engines,
+    // so keep progress + per-TU failure lines and cap raw diagnostics.
+    let diagForwarded = 0;
+    let diagSuppressed = 0;
+    const DIAG_CAP = 300;
     proc.stderr?.on('data', (d: Buffer) => {
       const text = d.toString();
       stderrTail = (stderrTail + text).slice(-8192);
       for (const line of text.split('\n')) {
         const m = PROGRESS_RE.exec(line);
-        if (m) callbacks.onProgress?.(parseInt(m[1]!, 10), parseInt(m[2]!, 10));
-        if (line.trim()) callbacks.onLog?.(line.trim());
+        if (m) {
+          callbacks.onProgress?.(parseInt(m[1]!, 10), parseInt(m[2]!, 10));
+          continue;
+        }
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const isFailure = /error while processing|failed to run action/i.test(trimmed);
+        if (isFailure || diagForwarded < DIAG_CAP) {
+          if (!isFailure) diagForwarded++;
+          callbacks.onLog?.(trimmed);
+        } else {
+          diagSuppressed++;
+        }
+      }
+    });
+    proc.on('close', () => {
+      if (diagSuppressed > 0) {
+        callbacks.onLog?.(`… ${diagSuppressed} further diagnostic lines suppressed (see indexer log for details)`);
       }
     });
     proc.on('error', (e) => {
