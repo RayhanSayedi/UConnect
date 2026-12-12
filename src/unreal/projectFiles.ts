@@ -28,6 +28,29 @@ export function findBuildCsPath(projectDir: string, projectName: string): string
 export type DepScope = 'Public' | 'Private';
 
 /**
+ * Collect module names listed in Public/PrivateDependencyModuleNames of a
+ * .Build.cs file. Heuristic: quoted strings inside each dependency-list
+ * region (up to the next *DependencyModuleNames keyword). Covers both
+ * AddRange(new string[] {...}) and .Add("...") forms.
+ */
+export function buildCsDependencies(content: string): Set<string> {
+  const deps = new Set<string>();
+  const re = /(Public|Private)DependencyModuleNames/g;
+  const marks: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) marks.push(m.index);
+  for (let i = 0; i < marks.length; i++) {
+    const start = marks[i]!;
+    const end = i + 1 < marks.length ? marks[i + 1]! : Math.min(content.length, start + 50000);
+    const region = content.slice(start, end);
+    for (const q of region.matchAll(/"([^"]+)"/g)) {
+      if (q[1]) deps.add(q[1]);
+    }
+  }
+  return deps;
+}
+
+/**
  * Return Build.cs content with `moduleName` added to the given dependency
  * scope's module list, or null when the edit can't be applied safely.
  * Handles the common `XDependencyModuleNames.AddRange(new string[] { ... })`

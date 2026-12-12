@@ -91,6 +91,12 @@ export class ClangdManager {
       args.push(`-j=${config.clangdIndexWorkers}`);
     }
 
+    // 'background' = minimum OS priority, runs on idle CPU only — keeps the
+    // editor responsive while a large (e.g. engine-wide) index churns.
+    if (config.clangdBackgroundIndex && compDb) {
+      args.push(`--background-index-priority=${config.clangdIndexPriority}`);
+    }
+
     // Keep clangd's own logging modest; full clangd logs go to this channel via LSP.
     args.push('--log=error');
     return args;

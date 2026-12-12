@@ -8,6 +8,7 @@ export interface UConnectConfig {
   clangdManaged: boolean;
   clangdBackgroundIndex: boolean;
   clangdIndexWorkers: number;
+  clangdIndexPriority: 'background' | 'low' | 'normal';
   clangdTidy: boolean;
   clangdHeaderInsertion: 'iwyu' | 'never';
   restartClangdAfterBuild: boolean;
@@ -38,6 +39,7 @@ export function getConfig(): UConnectConfig {
     clangdManaged: read<boolean>('clangdManaged', false),
     clangdBackgroundIndex: read<boolean>('clangdBackgroundIndex', true),
     clangdIndexWorkers: workers,
+    clangdIndexPriority: read<'background' | 'low' | 'normal'>('clangdIndexPriority', 'background'),
     clangdTidy: read<boolean>('clangdTidy', false),
     clangdHeaderInsertion: read<'iwyu' | 'never'>('clangdHeaderInsertion', 'never'),
     restartClangdAfterBuild: read<boolean>('restartClangdAfterBuild', true),

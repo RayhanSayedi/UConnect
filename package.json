@@ -101,6 +101,17 @@
           "maximum": 8,
           "description": "Number of clangd background index workers. 0 disables background indexing. Conservative default of 1 for modest hardware."
         },
+        "uconnect.clangdIndexPriority": {
+          "type": "string",
+          "enum": ["background", "low", "normal"],
+          "enumDescriptions": [
+            "Minimum priority — indexing uses idle CPU only, keeping the editor responsive (Rider-like)",
+            "Reduced priority compared to interactive clangd work",
+            "Same priority as interactive clangd work (fastest indexing, may stutter the editor)"
+          ],
+          "default": "background",
+          "description": "OS thread priority for clangd's background index."
+        },
         "uconnect.clangdTidy": {
           "type": "boolean",
           "default": false,

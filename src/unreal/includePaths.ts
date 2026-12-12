@@ -180,6 +180,21 @@ export function includeFlags(dirs: string[]): string[] {
   return dirs.map((d) => `-I${d}`);
 }
 
+/**
+ * Convert an absolute header path to the `#include "..."` form UE expects:
+ * the path relative to its nearest Public/Classes ancestor, posix-style,
+ * keeping the extension (e.g. "Camera/CameraComponent.h").
+ */
+export function headerIncludePath(headerPath: string): string {
+  const parts = headerPath.split(path.sep);
+  for (let i = parts.length - 2; i >= 0; i--) {
+    if (parts[i] === 'Public' || parts[i] === 'Classes') {
+      return parts.slice(i + 1).join('/');
+    }
+  }
+  return parts[parts.length - 1] ?? headerPath;
+}
+
 const headerCache = new Map<string, string[]>();
 
 /**

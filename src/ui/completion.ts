@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { Logger } from '../core/logger';
 import { DeclarationIndex, DeclInfo } from '../unreal/declarationIndex';
+import { TypeCompletionInfo } from './autoInclude';
 
 const log = new Logger('ui.completion');
 
@@ -57,6 +58,17 @@ export class UConnectCompletionProvider implements vscode.CompletionItemProvider
         `Declared in \`${d.headerPath}\`` +
         (d.moduleName ? `\n\nModule: \`${d.moduleName}\`${d.pluginName ? ` (plugin: \`${d.pluginName}\`)` : ''}` : ''),
       );
+      // Rider-style auto-import: after the name is inserted, add the
+      // matching #include (and offer module/plugin fixes when needed).
+      item.command = {
+        command: 'uconnect.acceptTypeCompletion',
+        title: 'Add include',
+        arguments: [{
+          uri: document.uri.toString(),
+          name: d.name,
+          headerPath: d.headerPath,
+        } as TypeCompletionInfo],
+      };
       return item;
     });
   }

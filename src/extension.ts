@@ -17,6 +17,7 @@ import { UConnectCodeLensProvider } from './ui/codeLens';
 import { EngineSymbolSearch } from './unreal/symbolSearch';
 import { DeclarationIndex } from './unreal/declarationIndex';
 import { UConnectCompletionProvider } from './ui/completion';
+import { applyTypeCompletion } from './ui/autoInclude';
 
 let outputChannel: vscode.OutputChannel;
 let logger: Logger;
@@ -150,7 +151,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return refreshInFlight;
   };
 
-  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdEngineIncludes'];
+  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdIndexPriority', 'clangdEngineIncludes'];
   context.subscriptions.push(
     clangdManager.onStateChange(() => {
       refreshAll();
@@ -261,6 +262,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ),
   );
   logger.info('UE type completion provider registered');
+
+  // Rider-style auto-import: runs after a declaration-index completion is
+  // accepted — inserts the #include and offers module/plugin fixes.
+  context.subscriptions.push(
+    vscode.commands.registerCommand('uconnect.acceptTypeCompletion', (info: Parameters<typeof applyTypeCompletion>[0]) =>
+      applyTypeCompletion(info, { getSnapshot: () => snapshot }).catch((e) =>
+        logger.warn('Auto-include failed', e))
+    ),
+  );
 
   // Inline "UConnect: fix <Type>" lenses — guaranteed-visible quick fixes.
   context.subscriptions.push(

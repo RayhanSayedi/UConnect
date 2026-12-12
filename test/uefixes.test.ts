@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { headerCandidatesForType, deriveModuleAndPlugin } from '../src/unreal/symbolSearch';
-import { addModuleToBuildCs, enablePluginInUproject, findBuildCsPath } from '../src/unreal/projectFiles';
+import { addModuleToBuildCs, buildCsDependencies, enablePluginInUproject, findBuildCsPath } from '../src/unreal/projectFiles';
+import { headerIncludePath } from '../src/unreal/includePaths';
 
 const ENGINE = '/home/rayhan/Programs/Unreal_Engine_5.9.0';
 
@@ -103,5 +104,41 @@ describe('findBuildCsPath', () => {
     const f = path.join(modDir, 'MyProj.Build.cs');
     fs.writeFileSync(f, 'x');
     expect(findBuildCsPath(dir, 'MyProj')).toBe(f);
+  });
+});
+
+describe('buildCsDependencies', () => {
+  it('collects modules from AddRange and Add forms', () => {
+    const content = `
+PublicDependencyModuleNames.AddRange(new string[] {
+	"Core",
+	"CoreUObject",
+	"Engine",
+});
+PrivateDependencyModuleNames.Add("MyModule");
+PrivateDependencyModuleNames.Add("Other");
+`;
+    const deps = buildCsDependencies(content);
+    for (const m of ['Core', 'CoreUObject', 'Engine', 'MyModule', 'Other']) {
+      expect(deps.has(m)).toBe(true);
+    }
+  });
+
+  it('does not leak modules across dependency lists', () => {
+    const content = `
+PublicDependencyModuleNames.AddRange(new string[] { "Core" });
+PrivateDependencyModuleNames.AddRange(new string[] { "PrivateOnly" });
+`;
+    const deps = buildCsDependencies(content);
+    expect(deps.has('Core')).toBe(true);
+    expect(deps.has('PrivateOnly')).toBe(true);
+  });
+});
+
+describe('headerIncludePath', () => {
+  it('returns path relative to Public/Classes ancestor', () => {
+    expect(headerIncludePath('/e/Engine/Plugins/G/P/Source/M/Public/Sub/Foo.h')).toBe('Sub/Foo.h');
+    expect(headerIncludePath('/e/Engine/Source/Runtime/Core/Public/CoreFwd.h')).toBe('CoreFwd.h');
+    expect(headerIncludePath('/x/Classes/Bar.h')).toBe('Bar.h');
   });
 });
