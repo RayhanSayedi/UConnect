@@ -55,10 +55,24 @@ describe('addModuleToBuildCs', () => {
 	}
 }`;
 
-  it('inserts into AddRange list', () => {
+  it('appends to end of AddRange list', () => {
     const out = addModuleToBuildCs(base, 'GameplayAbilities', 'Public');
-    expect(out).toContain('"GameplayAbilities", "Core"');
-    expect(out).toContain('"Engine"');
+    expect(out).toContain('"Core", "Engine", "GameplayAbilities"');
+  });
+
+  it('appends to end of multi-line AddRange list', () => {
+    const ml = `public class X : ModuleRules
+{
+	public X(ReadOnlyTargetRules Target) : base(Target)
+	{
+		PublicDependencyModuleNames.AddRange(new string[] {
+			"Core",
+			"Engine"
+		});
+	}
+}`;
+    const out = addModuleToBuildCs(ml, 'GameplayAbilities', 'Public');
+    expect(out).toContain('"Engine",\n\t\t\t"GameplayAbilities",\n\t\t});');
   });
 
   it('returns null when module already present', () => {

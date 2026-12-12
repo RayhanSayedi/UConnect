@@ -274,29 +274,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], new UConnectCodeLensProvider()),
     vscode.commands.registerCommand('uconnect.applyTypeFix', async (uri: vscode.Uri, line: number, _typeName: string) => {
       try {
+        // Open the standard quick-fix menu (Ctrl+.) at the diagnostic line —
+        // shows clangd's and UConnect's fixes together, like the lightbulb.
         const doc = await vscode.workspace.openTextDocument(uri);
-        // Diagnostics on that line feed the provider's candidate extraction.
-        const lineDiags = vscode.languages.getDiagnostics(uri).filter((d) => d.range.start.line === line);
-        const range = new vscode.Range(line, 0, line, 0);
-        const actions = await codeActionProvider.provideCodeActions(
-          doc, range,
-          { diagnostics: lineDiags, only: vscode.CodeActionKind.QuickFix, triggerKind: vscode.CodeActionTriggerKind.Invoke },
-          new vscode.CancellationTokenSource().token,
-        );
-        if (actions.length === 0) {
-          vscode.window.showInformationMessage('UConnect: no fixes found for this line');
-          return;
-        }
-        const pick = await vscode.window.showQuickPick(
-          actions.map((a) => ({ label: a.title, action: a })),
-          { placeHolder: 'UConnect fixes' },
-        );
-        if (!pick) return;
-        const a = pick.action;
-        if (a.edit) await vscode.workspace.applyEdit(a.edit);
-        if (a.command) {
-          await vscode.commands.executeCommand(a.command.command, ...(a.command.arguments ?? []));
-        }
+        const editor = await vscode.window.showTextDocument(doc);
+        const pos = new vscode.Position(line, 0);
+        editor.selection = new vscode.Selection(pos, pos);
+        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+        await vscode.commands.executeCommand('editor.action.quickFix');
       } catch (e) {
         logger.error('applyTypeFix failed', e);
         vscode.window.showErrorMessage(`UConnect: quick fix failed: ${e instanceof Error ? e.message : e}`);

@@ -60,11 +60,38 @@ export function addModuleToBuildCs(content: string, moduleName: string, scope: D
   if (content.includes(`"${moduleName}"`)) return null; // already present
 
   const listName = `${scope}DependencyModuleNames`;
-  // 1) AddRange(new string[] { ... }) — insert right after the opening brace.
+  // 1) AddRange(new string[] { ... }) — append before the closing brace so
+  //    the new module lands at the END of the list.
   const addRangeRe = new RegExp(`${listName}\\.AddRange\\(new string\\[\\]\\s*\\{`);
   const m = addRangeRe.exec(content);
   if (m) {
-    const insertAt = m.index + m[0].length;
+    const bodyStart = m.index + m[0].length;
+    const braceIdx = content.indexOf('}', bodyStart);
+    if (braceIdx !== -1) {
+      const region = content.slice(bodyStart, braceIdx);
+      if (!region.includes('\n')) {
+        // Single-line list: { "A", "B" } — insert inline before the brace.
+        let pos = braceIdx;
+        while (pos > bodyStart && content[pos - 1] === ' ') pos--;
+        const prev = pos > bodyStart ? content[pos - 1] : '{';
+        const text = prev === '{' ? `"${moduleName}" `
+          : prev === ',' ? `"${moduleName}", `
+          : `, "${moduleName}"`;
+        return content.slice(0, pos) + text + content.slice(pos);
+      }
+      // Multi-line list — append before the closing-brace line, matching
+      // the indentation of the existing entries. Add a comma after the
+      // last entry first when it doesn't already have one.
+      const indentMatch = /\n([ \t]*)"[^"]+"\s*,?\s*\n/.exec(region);
+      const indent = indentMatch?.[1] ?? '\t\t';
+      let p = braceIdx;
+      while (p > bodyStart && /\s/.test(content[p - 1]!)) p--;
+      const needsComma = content[p - 1] === '"';
+      const lineStart = content.lastIndexOf('\n', braceIdx) + 1;
+      return content.slice(0, p) + (needsComma ? ',' : '') + content.slice(p, lineStart)
+        + `${indent}"${moduleName}",\n` + content.slice(lineStart);
+    }
+    const insertAt = bodyStart;
     return content.slice(0, insertAt) + ` "${moduleName}",` + content.slice(insertAt);
   }
 

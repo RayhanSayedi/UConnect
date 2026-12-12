@@ -128,17 +128,23 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     const decl = `class ${typeName};`;
     if (document.getText().includes(decl)) return null;
 
-    let lastInclude = -1;
-    const max = Math.min(document.lineCount, 100);
+    // After the last #include of any kind — .generated.h stays the last
+    // include, and declarations belong below the whole include block.
+    let insertLine = 0;
+    const max = Math.min(document.lineCount, 200);
     for (let i = 0; i < max; i++) {
-      if (document.lineAt(i).text.trimStart().startsWith('#include')) lastInclude = i;
+      if (document.lineAt(i).text.trimStart().startsWith('#include')) insertLine = i + 1;
     }
-    const insertLine = lastInclude >= 0 ? lastInclude + 1 : 0;
+    // Blank line before the declaration and after it when the next line
+    // isn't already blank.
+    const prefix = insertLine > 0 ? '\n' : '';
+    const nextBlank = insertLine >= document.lineCount || document.lineAt(insertLine).text.trim() === '';
+    const suffix = nextBlank ? '' : '\n';
 
     const action = new vscode.CodeAction(`Forward declare ${typeName}`, vscode.CodeActionKind.QuickFix);
     action.diagnostics = [diag];
     action.edit = new vscode.WorkspaceEdit();
-    action.edit.insert(document.uri, new vscode.Position(insertLine, 0), `${decl}\n`);
+    action.edit.insert(document.uri, new vscode.Position(insertLine, 0), `${prefix}${decl}\n${suffix}`);
     return action;
   }
 
@@ -157,6 +163,9 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     if (!document.getText().includes(include)) {
       const addInclude = new vscode.CodeAction(`Add ${include}`, vscode.CodeActionKind.QuickFix);
       addInclude.diagnostics = [diag];
+      // Mark as the preferred fix — VS Code's only ordering lever; the
+      // auto-import is the Rider-equivalent default action.
+      addInclude.isPreferred = true;
       addInclude.edit = new vscode.WorkspaceEdit();
       addInclude.edit.insert(document.uri, new vscode.Position(includeInsertLine(document), 0), `${include}\n`);
       actions.push(addInclude);
