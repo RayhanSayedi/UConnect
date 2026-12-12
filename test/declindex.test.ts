@@ -20,6 +20,7 @@ struct FOO_API FFooStruct { int32 X; };
 enum class EFooEnum : uint8 { One, Two };
 class BAR_API UBarOnlyFwdDecl;
 `);
+  fs.writeFileSync(path.join(pub, 'AAA_Fwd.h'), 'class FOO_API UFooClass;\nstruct FFooStruct;\n');
   const priv = path.join(engineRoot, 'Engine', 'Source', 'FooModule', 'Private');
   fs.mkdirSync(priv, { recursive: true });
   fs.writeFileSync(path.join(priv, 'Ignored.cpp'), 'not a header');
@@ -43,14 +44,16 @@ describe('DeclarationIndex', () => {
 
     expect(idx.prefixSearch('FFoo').map((s) => s.name)).toContain('FFooStruct');
     expect(idx.prefixSearch('EFoo').map((s) => s.name)).toContain('EFooEnum');
+
+    // Forward decls in AAA_Fwd.h must not shadow the real definitions.
+    expect(idx.find('UFooClass')!.headerPath).toMatch(/Foo\.h$/);
+    expect(idx.find('FFooStruct')!.headerPath).toMatch(/Foo\.h$/);
   });
 
-  it('does not index forward declarations without a body match... actually it does (heuristic)', async () => {
+  it('skips forward declarations (class X;) — they point at wrong headers', async () => {
     const idx = new DeclarationIndex(engineRoot, null, cachePath);
     await idx.ensure();
-    // UBarOnlyFwdDecl is a `class X;` decl — captured by the heuristic.
-    const names = idx.prefixSearch('UBar').map((s) => s.name);
-    expect(names).toContain('UBarOnlyFwdDecl');
+    expect(idx.prefixSearch('UBar').map((s) => s.name)).not.toContain('UBarOnlyFwdDecl');
   });
 
   it('loads engine symbols from disk cache', async () => {

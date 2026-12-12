@@ -17,11 +17,12 @@ export interface DeclInfo {
   engineOwned: boolean;
 }
 
-// Matches `class|struct|enum [class|struct] <tokens> :|{|;` and captures the
-// token list between the keyword and the body/declarator. The type name is the
-// last UE-prefixed identifier in that token list (API macros, `final`, etc.
-// are skipped). UE convention: types start with U/A/F/E/I/T + uppercase.
-const DECL_RE = /\b(class|struct|enum\s+class|enum\s+struct|enum)\s+([A-Za-z_][\w\s]*?)\s*(?=[:{;])/g;
+// Matches `class|struct|enum [class|struct] <tokens> <term>` where <term>
+// is ':', '{', or ';'. The type name is the last UE-prefixed identifier in
+// the token list (API macros, `final`, etc. are skipped). Matches ending in
+// ';' are forward declarations (`class X;`) and are skipped — they point at
+// the wrong header.
+const DECL_RE = /\b(class|struct|enum\s+class|enum\s+struct|enum)\s+([A-Za-z_][\w\s]*?)\s*([:;{])/g;
 const NAME_RE = /\b([UAFEIT][A-Z]\w*)\b/g;
 const MAX_FILE_BYTES = 512 * 1024;
 
@@ -41,6 +42,7 @@ function scanHeader(file: string, engineOwned: boolean, out: Map<string, DeclInf
   DECL_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = DECL_RE.exec(text)) !== null) {
+    if (m[3] === ';') continue; // forward declaration — not the defining header
     const keyword = m[1]!.replace(/\s+/g, ' ');
     const tokens = m[2]!;
     NAME_RE.lastIndex = 0;
@@ -58,7 +60,7 @@ function scanHeader(file: string, engineOwned: boolean, out: Map<string, DeclInf
 }
 
 interface IndexFile {
-  version: 1;
+  version: 2; // v2: forward declarations excluded
   engineRoot: string;
   projectDir: string | null;
   builtAt: number;
@@ -183,7 +185,7 @@ export class DeclarationIndex {
     if (!this.storagePath) return null;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.storagePath, 'utf8')) as IndexFile;
-      if (parsed.version !== 1 || parsed.engineRoot !== (this.engineRoot ?? '')) return null;
+      if (parsed.version !== 2 || parsed.engineRoot !== (this.engineRoot ?? '')) return null;
       return parsed.symbols.map(([name, headerPath, moduleName, pluginName, kind, engineOwned]) => ({
         name, headerPath, moduleName, pluginName, kind, engineOwned,
       }));
@@ -201,7 +203,7 @@ export class DeclarationIndex {
         .map((s): IndexFile['symbols'][number] => [s.name, s.headerPath, s.moduleName, s.pluginName, s.kind, s.engineOwned])
         .sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()));
       const file: IndexFile = {
-        version: 1,
+        version: 2,
         engineRoot: this.engineRoot ?? '',
         projectDir: this.projectDir,
         builtAt: Date.now(),

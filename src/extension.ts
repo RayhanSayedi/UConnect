@@ -233,17 +233,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   // UE-aware quick fixes for clangd diagnostics (forward declare, module dep,
-  // plugin enable). Registered for cpp/c since clangd serves both.
+  // plugin enable, add include). Registered for cpp/c since clangd serves both.
+  const codeActionProvider = new UConnectCodeActionProvider({
+    getSnapshot: () => snapshot,
+    getDeclIndex: () => declIndex,
+  });
   if (getConfig().ueQuickFixes) {
     context.subscriptions.push(
       vscode.languages.registerCodeActionsProvider(
         // All file documents — filtered by extension inside the provider so
         // clangd diagnostics are covered regardless of language id quirks.
         [{ scheme: 'file' }],
-        new UConnectCodeActionProvider({
-          getSnapshot: () => snapshot,
-          getDeclIndex: () => declIndex,
-        }),
+        codeActionProvider,
       ),
     );
     logger.info('UE quick-fix code action provider registered');
@@ -271,21 +272,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Inline "UConnect: fix <Type>" lenses — guaranteed-visible quick fixes.
   context.subscriptions.push(
     vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], new UConnectCodeLensProvider()),
-    vscode.commands.registerCommand('uconnect.applyTypeFix', async (uri: vscode.Uri, line: number, typeName: string) => {
+    vscode.commands.registerCommand('uconnect.applyTypeFix', async (uri: vscode.Uri, line: number, _typeName: string) => {
       try {
+        const doc = await vscode.workspace.openTextDocument(uri);
+        // Diagnostics on that line feed the provider's candidate extraction.
+        const lineDiags = vscode.languages.getDiagnostics(uri).filter((d) => d.range.start.line === line);
         const range = new vscode.Range(line, 0, line, 0);
-        const res = await vscode.commands.executeCommand(
-          'vscode.executeCodeActionProvider', uri, range, vscode.CodeActionKind.QuickFix,
-        ) as { actions?: vscode.CodeAction[] } | vscode.CodeAction[];
-        const actions = Array.isArray(res) ? res : res?.actions ?? [];
-        const mine = actions.filter((a) => a.title.includes(typeName));
-        if (mine.length === 0) {
-          vscode.window.showInformationMessage(`UConnect: no fixes found for ${typeName}`);
+        const actions = await codeActionProvider.provideCodeActions(
+          doc, range,
+          { diagnostics: lineDiags, only: vscode.CodeActionKind.QuickFix, triggerKind: vscode.CodeActionTriggerKind.Invoke },
+          new vscode.CancellationTokenSource().token,
+        );
+        if (actions.length === 0) {
+          vscode.window.showInformationMessage('UConnect: no fixes found for this line');
           return;
         }
         const pick = await vscode.window.showQuickPick(
-          mine.map((a) => ({ label: a.title, action: a })),
-          { placeHolder: `UConnect fixes for ${typeName}` },
+          actions.map((a) => ({ label: a.title, action: a })),
+          { placeHolder: 'UConnect fixes' },
         );
         if (!pick) return;
         const a = pick.action;
