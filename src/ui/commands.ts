@@ -15,12 +15,11 @@ import { probeToolVersion } from '../clangd/discovery';
 import {
   detectEngineIndex,
   findClangdIndexer,
-  runEngineIndexBuild,
+  startEngineIndexBuild,
   engineIndexBuildActive,
-  engineIndexBuildPaused,
   pauseEngineIndexBuild,
   resumeEngineIndexBuild,
-  cancelEngineIndexBuild,
+  stopEngineIndexBuild,
 } from '../index/engineIndex';
 import { UbtRunner, pickTarget } from '../build/ubt';
 import { BuildDiagnostics } from '../build/diagnostics';
@@ -231,65 +230,44 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     ctx.indexOutput.appendLine(`Indexer: ${indexer} (${indexerVersion ?? 'unknown version'})`);
 
     try {
-      // No notification progress — a stray click shouldn't be able to
-      // cancel a multi-hour build. Progress lives in the panel + status bar.
-      const result = await runEngineIndexBuild(engine, indexer, indexerVersion, platform, config, {
-        onProgress: (done, total) => {
-          ctx.setEngineIndexProgress({ done, total, paused: engineIndexBuildPaused() });
-        },
-        onLog: (line) => ctx.indexOutput.appendLine(line),
-      }, snap.project?.projectDir ?? null);
-      ctx.setEngineIndexProgress(null);
-      ctx.indexOutput.appendLine(`Engine index ready: ${result.idxPath}`);
-      vscode.window.showInformationMessage(
-        `UConnect: engine index built (${(result.meta.sizeBytes / 1024 / 1024).toFixed(0)} MB). Restarting clangd…`,
-      );
-      await ctx.refresh();
-      // clangd only picks up --index-file at startup.
-      const st = ctx.clangdManager.getState();
-      const snapNow = ctx.getSnapshot();
-      if (snapNow?.clangd && (st.state === 'running' || st.state === 'error')) {
-        await ctx.clangdManager.restart({
-          clangd: snapNow.clangd,
-          config: getConfig(),
-          compDb: snapNow.compDb,
-          engine: snapNow.engine,
-        }).catch((e) => log.error('post-index clangd restart failed', e));
-      }
+      // Detached build — survives VS Code restarts; a watcher in
+      // extension.ts tracks progress and finalizes the .idx on completion.
+      startEngineIndexBuild(engine, indexer, indexerVersion, platform, config, snap.project?.projectDir ?? null);
+      ctx.indexOutput.appendLine('Build started — it continues even if VS Code restarts. Track progress in the Indexing panel.');
+      vscode.window.showInformationMessage('UConnect: engine index build started (runs in background).');
     } catch (e) {
-      ctx.setEngineIndexProgress(null);
       const msg = e instanceof Error ? e.message : String(e);
-      if (!/cancelled/i.test(msg)) {
-        vscode.window.showErrorMessage(`UConnect: engine index build failed: ${msg}`);
-      }
+      vscode.window.showErrorMessage(`UConnect: engine index build failed to start: ${msg}`);
     }
   }));
 
+  const engineForControl = () => ctx.getSnapshot()?.engine ?? null;
+
   disposables.push(vscode.commands.registerCommand('uconnect.pauseEngineIndex', async () => {
-    if (pauseEngineIndexBuild()) {
-      const p = ctx.getEngineIndexProgress?.();
-      if (p) ctx.setEngineIndexProgress({ ...p, paused: true });
+    const engine = engineForControl();
+    if (engine && pauseEngineIndexBuild(engine)) {
       vscode.window.setStatusBarMessage('UConnect: engine index paused', 3000);
     }
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.resumeEngineIndex', async () => {
-    if (resumeEngineIndexBuild()) {
-      const p = ctx.getEngineIndexProgress?.();
-      if (p) ctx.setEngineIndexProgress({ ...p, paused: false });
+    const engine = engineForControl();
+    if (engine && resumeEngineIndexBuild(engine)) {
       vscode.window.setStatusBarMessage('UConnect: engine index resumed', 3000);
     }
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.stopEngineIndex', async () => {
-    if (!engineIndexBuildActive()) return;
+    const engine = engineForControl();
+    if (!engine || !engineIndexBuildActive(engine)) return;
     const proceed = await vscode.window.showWarningMessage(
       'Stop the engine index build? All progress is lost — the next build starts from scratch.',
       { modal: true },
       'Stop Build',
     );
     if (proceed !== 'Stop Build') return;
-    cancelEngineIndexBuild();
+    stopEngineIndexBuild(engine);
+    ctx.setEngineIndexProgress(null);
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.rebuildGameIndex', async () => {
