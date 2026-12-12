@@ -174,6 +174,11 @@ export class DeclarationIndex {
     return this.symbols.size;
   }
 
+  /** Exact-name lookup (e.g. "UAbilitySystemComponent"). */
+  find(name: string): DeclInfo | null {
+    return this.symbols.get(name) ?? null;
+  }
+
   private loadCache(): DeclInfo[] | null {
     if (!this.storagePath) return null;
     try {

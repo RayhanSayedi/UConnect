@@ -42,16 +42,12 @@ async function fullFileRange(uri: vscode.Uri): Promise<vscode.Range> {
  * When the owning module/plugin isn't usable yet, offer to fix
  * .Build.cs/.uproject in the same edit.
  */
-export async function applyTypeCompletion(info: TypeCompletionInfo, ctx: Ctx): Promise<void> {
-  const uri = vscode.Uri.parse(info.uri);
-  const doc = await vscode.workspace.openTextDocument(uri);
-  const include = `#include "${headerIncludePath(info.headerPath)}"`;
-
-  // Already included — nothing to do.
-  if (doc.getText().includes(include)) return;
-
-  // Locate insertion point: after the last non-.generated.h include,
-  // or before a lone .generated.h, or at the top.
+/**
+ * Line index at which a new #include should be inserted: after the last
+ * non-.generated.h include, or before a lone .generated.h, or line 0.
+ * `.generated.h` must remain the last include in UE headers.
+ */
+export function includeInsertLine(doc: vscode.TextDocument): number {
   let insertLine = 0;
   let sawGenerated = -1;
   for (let i = 0; i < doc.lineCount; i++) {
@@ -64,6 +60,18 @@ export async function applyTypeCompletion(info: TypeCompletionInfo, ctx: Ctx): P
     }
   }
   if (insertLine === 0 && sawGenerated >= 0) insertLine = sawGenerated;
+  return insertLine;
+}
+
+export async function applyTypeCompletion(info: TypeCompletionInfo, ctx: Ctx): Promise<void> {
+  const uri = vscode.Uri.parse(info.uri);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const include = `#include "${headerIncludePath(info.headerPath)}"`;
+
+  // Already included — nothing to do.
+  if (doc.getText().includes(include)) return;
+
+  const insertLine = includeInsertLine(doc);
 
   const includeEdit = new vscode.WorkspaceEdit();
   includeEdit.insert(uri, new vscode.Position(insertLine, 0), `${include}\n`);

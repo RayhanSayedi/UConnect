@@ -14,7 +14,6 @@ import { UConnectStatusBar } from './ui/statusbar';
 import { registerCommands } from './ui/commands';
 import { UConnectCodeActionProvider } from './ui/codeActions';
 import { UConnectCodeLensProvider } from './ui/codeLens';
-import { EngineSymbolSearch } from './unreal/symbolSearch';
 import { DeclarationIndex } from './unreal/declarationIndex';
 import { UConnectCompletionProvider } from './ui/completion';
 import { applyTypeCompletion } from './ui/autoInclude';
@@ -69,7 +68,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(genOutput);
 
   let snapshot: EnvSnapshot | null = null;
-  let symbolSearch = new EngineSymbolSearch(null);
   let indexedEngineRoot: string | null = null;
   let indexedProjectDir: string | null = null;
   let declIndex = new DeclarationIndex(null, null, null);
@@ -130,8 +128,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (engineRoot !== indexedEngineRoot || projectDir !== indexedProjectDir) {
           indexedEngineRoot = engineRoot;
           indexedProjectDir = projectDir;
-          symbolSearch = new EngineSymbolSearch(engineRoot);
-          symbolSearch.warm();
           declIndex = new DeclarationIndex(
             engineRoot,
             projectDir,
@@ -246,7 +242,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         [{ scheme: 'file' }],
         new UConnectCodeActionProvider({
           getSnapshot: () => snapshot,
-          getSymbolSearch: () => symbolSearch,
+          getDeclIndex: () => declIndex,
         }),
       ),
     );

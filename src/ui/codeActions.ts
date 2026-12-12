@@ -3,7 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EnvSnapshot } from '../core/types';
 import { Logger } from '../core/logger';
-import { EngineSymbolSearch, SymbolLocation } from '../unreal/symbolSearch';
+import { DeclarationIndex, DeclInfo } from '../unreal/declarationIndex';
+import { headerIncludePath } from '../unreal/includePaths';
+import { includeInsertLine } from './autoInclude';
 import { addModuleToBuildCs, enablePluginInUproject, findBuildCsPath, readUproject } from '../unreal/projectFiles';
 
 const log = new Logger('ui.codeactions');
@@ -17,11 +19,11 @@ export const UNKNOWN_TYPE_RE = /unknown type name '([A-Za-z_]\w*)'/;
 export const UNDECLARED_RE = /use of undeclared identifier '([A-Za-z_]\w*)'/;
 export const UE_TYPE_RE = /^[UAFEI][A-Z]/;
 
-const SEARCH_TIMEOUT_MS = 5000;
+const SEARCH_TIMEOUT_MS = 15000;
 
 interface Ctx {
   getSnapshot(): EnvSnapshot | null;
-  getSymbolSearch(): EngineSymbolSearch;
+  getDeclIndex(): DeclarationIndex;
 }
 
 /** Full-document range for a file (works whether or not it's open). */
@@ -54,7 +56,6 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     const actions: vscode.CodeAction[] = [];
     const seen = new Set<string>();
     const snapshot = this.ctx.getSnapshot();
-    const projectDir = snapshot?.project?.projectDir ?? null;
     const diags = context.diagnostics;
 
     // Provider is registered for all files — only handle C/C++-ish sources.
@@ -87,22 +88,34 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
       if (fwd) actions.push(fwd);
     }
 
-    // Resolve all candidate types in parallel (first call may build the
-    // engine index — bounded by SEARCH_TIMEOUT_MS).
-    const searches = await Promise.all(
-      candidates.map(({ typeName }) =>
-        withTimeout(this.ctx.getSymbolSearch().find(typeName, projectDir), SEARCH_TIMEOUT_MS)
-          .catch((e) => {
-            log.warn(`symbol search failed for ${typeName}`, e);
+    // Resolve all candidate types. The declaration index is persisted and
+    // warm after first build; ensure() covers the cold-scan case.
+    let indexReady = false;
+    try {
+      await withTimeout(this.ctx.getDeclIndex().ensure(), SEARCH_TIMEOUT_MS);
+      indexReady = true;
+    } catch (e) {
+      log.warn('Declaration index unavailable for quick fixes', e);
+    }
+
+    const searches = indexReady
+      ? candidates.map(({ typeName }) => {
+          try {
+            return this.ctx.getDeclIndex().find(typeName);
+          } catch {
             return null;
-          }),
-      ),
-    );
+          }
+        })
+      : candidates.map(() => null);
 
     for (let i = 0; i < candidates.length; i++) {
       const loc = searches[i];
-      if (loc?.engineOwned) {
-        actions.push(...(await this.moduleActions(candidates[i]!.typeName, loc, snapshot, candidates[i]!.diag)));
+      if (!loc) continue;
+      try {
+        actions.push(...(await this.moduleActions(document, candidates[i]!.typeName, loc, snapshot, candidates[i]!.diag)));
+      } catch (e) {
+        // One bad resolution must not lose the other candidates' actions.
+        log.warn(`module actions failed for ${candidates[i]!.typeName}`, e);
       }
     }
     log.info(`UE quick-fix: returning ${actions.length} action(s)`);
@@ -129,13 +142,24 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
   }
 
   private async moduleActions(
+    document: vscode.TextDocument,
     typeName: string,
-    loc: SymbolLocation,
+    loc: DeclInfo,
     snapshot: EnvSnapshot | null,
     diag: vscode.Diagnostic,
   ): Promise<vscode.CodeAction[]> {
     const actions: vscode.CodeAction[] = [];
     const projectDir = snapshot?.project?.projectDir;
+
+    // Correct include for this type — inserted before .generated.h.
+    const include = `#include "${headerIncludePath(loc.headerPath)}"`;
+    if (!document.getText().includes(include)) {
+      const addInclude = new vscode.CodeAction(`Add ${include}`, vscode.CodeActionKind.QuickFix);
+      addInclude.diagnostics = [diag];
+      addInclude.edit = new vscode.WorkspaceEdit();
+      addInclude.edit.insert(document.uri, new vscode.Position(includeInsertLine(document), 0), `${include}\n`);
+      actions.push(addInclude);
+    }
 
     const openHeader = new vscode.CodeAction(
       `Open ${path.basename(loc.headerPath)}`,
