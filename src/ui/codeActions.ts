@@ -10,13 +10,13 @@ import { addModuleToBuildCs, enablePluginInUproject, findBuildCsPath, readUproje
 
 const log = new Logger('ui.codeactions');
 
-// clangd reports unknown types two ways:
-//   "unknown type name 'X'"                    — type position
+// clangd reports unknown types two ways (LSP capitalizes the first letter):
+//   "Unknown type name 'X'"                   — type position
 //   "use of undeclared identifier 'X'"        — template args / other contexts
 // The second form also fires for variables/functions, so we only treat
 // UE-type-looking identifiers (U/A/F/E/I prefix + uppercase) as types there.
-export const UNKNOWN_TYPE_RE = /unknown type name '([A-Za-z_]\w*)'/;
-export const UNDECLARED_RE = /use of undeclared identifier '([A-Za-z_]\w*)'/;
+export const UNKNOWN_TYPE_RE = /unknown type name '([A-Za-z_]\w*)'/i;
+export const UNDECLARED_RE = /use of undeclared identifier '([A-Za-z_]\w*)'/i;
 export const UE_TYPE_RE = /^[UAFEI][A-Z]/;
 
 const SEARCH_TIMEOUT_MS = 15000;
