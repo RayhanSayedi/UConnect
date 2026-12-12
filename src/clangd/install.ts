@@ -81,6 +81,24 @@ export async function resolveClangdDownload(version?: string): Promise<{ url: st
   return { url: asset.browser_download_url, tag: release.tag_name };
 }
 
+/** Resolve the download URL for the clangd indexing tools (clangd-indexer). */
+export async function resolveClangdIndexerDownload(version?: string): Promise<{ url: string; tag: string }> {
+  const platform = getPlatform();
+  if (!platform.isLinux) {
+    throw new ManagedClangdError('Managed clangd-indexer install currently supports Linux only.');
+  }
+  const apiUrl = version
+    ? `https://api.github.com/repos/clangd/clangd/releases/tags/clangd_${version}`
+    : 'https://api.github.com/repos/clangd/clangd/releases/latest';
+  const body = (await httpsGet(apiUrl)) as Buffer;
+  const release = JSON.parse(body.toString('utf8')) as GithubRelease;
+  const asset = release.assets.find((a) => /^clangd_indexing_tools-linux-.*\.zip$/.test(a.name));
+  if (!asset) {
+    throw new ManagedClangdError(`No Linux indexing-tools asset found in release ${release.tag_name}`);
+  }
+  return { url: asset.browser_download_url, tag: release.tag_name };
+}
+
 /**
  * Download and install a managed clangd binary at targetBinaryPath
  * (e.g. <globalStorage>/clangd). Uses the system `tar` for extraction —
@@ -130,6 +148,64 @@ export async function installManagedClangd(
     fs.chmodSync(targetBinaryPath, 0o755);
     log.info(`Installed managed clangd to ${targetBinaryPath}`);
     return { path: targetBinaryPath, version: tag };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Download and install clangd-indexer into targetDir, preserving the
+ * bin/+lib/ layout the binary needs to locate its resource dir.
+ * Result binary: <targetDir>/bin/clangd-indexer.
+ */
+export async function installManagedClangdIndexer(
+  targetDir: string,
+  version?: string,
+  onProgress?: (p: DownloadProgress) => void,
+): Promise<{ path: string; version: string }> {
+  const { url, tag } = await resolveClangdIndexerDownload(version);
+  log.info(`Downloading clangd-indexer ${tag} from ${url}`);
+
+  const tmpDir = fs.mkdtempSync(path.join(targetDir, '.indexer-download-'));
+  const archive = path.join(tmpDir, 'indexer.zip');
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    await httpsGet(url, archive, onProgress);
+    const archiveSize = fs.statSync(archive).size;
+    log.info(`Downloaded ${(archiveSize / 1024 / 1024).toFixed(1)} MB`);
+
+    const extract = await new Promise<{ code: number | null; err: string }>((resolve) => {
+      const proc = spawn('unzip', ['-o', archive, '-d', tmpDir], { stdio: 'pipe' });
+      let err = '';
+      proc.stderr?.on('data', (d) => { err += d.toString(); });
+      proc.on('error', (e) => resolve({ code: null, err: e.message }));
+      proc.on('close', (code) => resolve({ code, err }));
+    });
+    if (extract.code === null) {
+      throw new ManagedClangdError(`unzip failed to start: ${extract.err}`);
+    }
+
+    // Archive contains a single clangd_<ver>/ tree — move bin/+lib/ up.
+    const inner = fs.readdirSync(tmpDir, { withFileTypes: true })
+      .find((e) => e.isDirectory() && /^clangd_/.test(e.name));
+    if (!inner) {
+      throw new ManagedClangdError(`clangd_<version> directory not found in indexing-tools archive`);
+    }
+    const innerDir = path.join(tmpDir, inner.name);
+    for (const part of ['bin', 'lib']) {
+      const src = path.join(innerDir, part);
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, path.join(targetDir, part), { recursive: true });
+      }
+    }
+
+    const binary = path.join(targetDir, 'bin', 'clangd-indexer');
+    if (!fs.existsSync(binary)) {
+      throw new ManagedClangdError('clangd-indexer binary not found inside indexing-tools archive');
+    }
+    fs.chmodSync(binary, 0o755);
+    log.info(`Installed clangd-indexer to ${binary}`);
+    return { path: binary, version: tag };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

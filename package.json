@@ -38,6 +38,10 @@
           "name": "Unreal Engine"
         },
         {
+          "id": "uconnect.indexing",
+          "name": "Indexing"
+        },
+        {
           "id": "uconnect.toolchain",
           "name": "Toolchain"
         },
@@ -63,6 +67,10 @@
       { "command": "uconnect.clangdStatus", "title": "UConnect: clangd Status", "category": "UConnect" },
       { "command": "uconnect.showQuickPick", "title": "UConnect: Quick Pick", "category": "UConnect" },
       { "command": "uconnect.installManagedClangd", "title": "UConnect: Install Managed clangd", "category": "UConnect" },
+      { "command": "uconnect.installClangdIndexer", "title": "UConnect: Install clangd-indexer", "category": "UConnect" },
+      { "command": "uconnect.buildEngineIndex", "title": "UConnect: Build Engine Index", "category": "UConnect" },
+      { "command": "uconnect.rebuildGameIndex", "title": "UConnect: Rebuild Game Index", "category": "UConnect" },
+      { "command": "uconnect.rebuildDeclIndex", "title": "UConnect: Rebuild Declaration Index", "category": "UConnect" },
       { "command": "uconnect.applyTypeFix", "title": "UConnect: Apply Type Fix", "category": "UConnect" }
     ],
     "configuration": {
@@ -141,7 +149,24 @@
         "uconnect.clangdEngineIndex": {
           "type": "boolean",
           "default": false,
-          "description": "Add synthetic compile-DB entries for every engine module/plugin Public+Classes header so clangd's background index covers the whole engine (Rider-like completion for symbols in modules you haven't included yet). WARNING: ~28k extra translation units — first-time indexing takes hours and several GB of index shards on typical hardware. Requires uconnect.clangdEngineIncludes."
+          "description": "DEPRECATED: prefer the shared engine static index (UConnect: Build Engine Index). Add synthetic compile-DB entries for every engine header so clangd's background index covers the engine — ~28k extra TUs indexed separately per project (hours, several GB each). Automatically skipped when a ready static engine index exists. Requires uconnect.clangdEngineIncludes."
+        },
+        "uconnect.clangdEngineStaticIndex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pass --index-file to clangd when a shared engine static index exists (<engine>/.vscode/uconnect/.cache/clangd/index/unreal_engine_<ver>.idx, built once per engine via UConnect: Build Engine Index). Gives every project engine-wide Find References/completion without per-project indexing cost."
+        },
+        "uconnect.clangdIndexerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Explicit path to the clangd-indexer executable used to build the engine static index. Empty means auto-detect (sibling of clangd, PATH, managed install)."
+        },
+        "uconnect.engineIndexThreads": {
+          "type": "number",
+          "default": 4,
+          "minimum": 0,
+          "maximum": 16,
+          "description": "Worker threads for the engine index build (clangd-indexer --execute-concurrency). 0 = half of CPU cores, capped at 8. The build runs at low OS priority on Linux."
         },
         "uconnect.ueQuickFixes": {
           "type": "boolean",

@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from './core/logger';
 import { getConfig, onConfigChanged } from './core/config';
+import { getPlatform } from './platform/paths';
 import { buildEnvSnapshot, getWorkspaceContext } from './core/environment';
 import { EnvSnapshot } from './core/types';
 import { ClangdManager } from './clangd/manager';
@@ -17,6 +19,7 @@ import { UConnectCodeLensProvider } from './ui/codeLens';
 import { DeclarationIndex } from './unreal/declarationIndex';
 import { UConnectCompletionProvider } from './ui/completion';
 import { applyTypeCompletion } from './ui/autoInclude';
+import { checkRequirements, RequirementCheck } from './toolchain/requirements';
 
 let outputChannel: vscode.OutputChannel;
 let logger: Logger;
@@ -65,12 +68,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const buildDiagnostics = new BuildDiagnostics();
   const statusBar = new UConnectStatusBar();
   const genOutput = vscode.window.createOutputChannel('UConnect GenerateProjectFiles');
-  context.subscriptions.push(genOutput);
+  const indexOutput = vscode.window.createOutputChannel('UConnect Index');
+  context.subscriptions.push(genOutput, indexOutput);
+  const managedIndexerDir = path.join(context.globalStorageUri.fsPath, 'clangd-indexer');
 
   let snapshot: EnvSnapshot | null = null;
   let indexedEngineRoot: string | null = null;
   let indexedProjectDir: string | null = null;
   let declIndex = new DeclarationIndex(null, null, null);
+  const declIndexStoragePath = path.join(context.globalStorageUri.fsPath, 'type_index.json');
+  let declIndexStats: { count: number } | null = null;
+  let requirements: RequirementCheck[] = [];
+  let engineIndexProgress: { done: number; total: number } | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
   const buildHistory: BuildHistoryEntry[] = [];
@@ -87,10 +96,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     lastBuildResult,
     index: indexMonitor.getStatus(),
     buildHistory: [...buildHistory],
+    requirements,
+    engineIndexBuilding: engineIndexProgress,
+    declIndexStats,
   });
 
   const providers: UConnectTreeProvider[] = [];
-  for (const section of ['overview', 'engine', 'toolchain', 'build', 'logs'] as const) {
+  for (const section of ['overview', 'indexing', 'engine', 'toolchain', 'build', 'logs'] as const) {
     const provider = new UConnectTreeProvider(section, getState);
     providers.push(provider);
     context.subscriptions.push(vscode.window.registerTreeDataProvider(`uconnect.${section}`, provider));
@@ -104,6 +116,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     refreshInFlight = (async () => {
       try {
         snapshot = await buildEnvSnapshot(getConfig(), context, getWorkspaceContext());
+        requirements = checkRequirements(snapshot, getConfig(), getPlatform(), managedIndexerDir);
         indexMonitor.setCompileCommandsDir(snapshot?.compDb?.directory ?? null);
         // The managed compile DB was rewritten (flags or index entries changed).
         // clangd does not reliably hot-reload large CDB changes, so restart it —
@@ -131,9 +144,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           declIndex = new DeclarationIndex(
             engineRoot,
             projectDir,
-            path.join(context.globalStorageUri.fsPath, 'type_index.json'),
+            declIndexStoragePath,
           );
+          declIndexStats = null;
           declIndex.warm();
+          void declIndex.ensure()
+            .then(() => {
+              declIndexStats = { count: declIndex.size() };
+              refreshAll();
+              statusBar.update(getState());
+            })
+            .catch((e) => logger.warn('Declaration index build failed', e));
         }
       } catch (e) {
         logger.error('Environment refresh failed', e);
@@ -147,7 +168,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return refreshInFlight;
   };
 
-  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdIndexPriority', 'clangdEngineIncludes'];
+  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdIndexPriority', 'clangdEngineIncludes', 'clangdEngineStaticIndex', 'clangdIndexerPath'];
   context.subscriptions.push(
     clangdManager.onStateChange(() => {
       refreshAll();
@@ -307,6 +328,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       statusBar.update(getState());
     },
     extensionContext: context,
+    indexMonitor,
+    indexOutput,
+    managedIndexerDir,
+    setEngineIndexProgress: (p) => {
+      engineIndexProgress = p;
+      refreshAll();
+      statusBar.update(getState());
+    },
+    rebuildDeclIndex: async () => {
+      try { fs.rmSync(declIndexStoragePath, { force: true }); } catch { /* ignore */ }
+      declIndex = new DeclarationIndex(indexedEngineRoot, indexedProjectDir, declIndexStoragePath);
+      declIndexStats = null;
+      await declIndex.ensure();
+      declIndexStats = { count: declIndex.size() };
+      refreshAll();
+      statusBar.update(getState());
+    },
   });
   context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });
 

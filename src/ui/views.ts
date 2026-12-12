@@ -2,8 +2,9 @@ import * as vscode from 'vscode';
 import { EnvSnapshot, EnvIssue } from '../core/types';
 import { IndexStatus } from '../clangd/indexMonitor';
 import { BuildHistoryEntry } from './commands';
+import { RequirementCheck, RequirementStatus } from '../toolchain/requirements';
 
-export type UcSection = 'overview' | 'engine' | 'toolchain' | 'build' | 'logs';
+export type UcSection = 'overview' | 'indexing' | 'engine' | 'toolchain' | 'build' | 'logs';
 
 export interface UcTreeItem extends vscode.TreeItem {
   children?: UcTreeItem[];
@@ -17,6 +18,9 @@ export interface ViewState {
   lastBuildResult: string | null;
   index: IndexStatus | null;
   buildHistory: BuildHistoryEntry[];
+  requirements: RequirementCheck[];
+  engineIndexBuilding: { done: number; total: number } | null;
+  declIndexStats: { count: number } | null;
 }
 
 function item(label: string, opts: Partial<UcTreeItem> = {}): UcTreeItem {
@@ -75,6 +79,7 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
     const snap = state.snapshot;
     switch (this.section) {
       case 'overview': return this.overview(state, snap);
+      case 'indexing': return this.indexing(state, snap);
       case 'engine': return this.engine(state, snap);
       case 'toolchain': return this.toolchain(state, snap);
       case 'build': return this.build(state, snap);
@@ -135,6 +140,96 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
     return children;
   }
 
+  private requirementIcon(status: RequirementStatus): vscode.ThemeIcon {
+    switch (status) {
+      case 'ok': return new vscode.ThemeIcon('check', new vscode.ThemeColor('charts.green'));
+      case 'missing': return new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red'));
+      case 'warn': return new vscode.ThemeIcon('warning', new vscode.ThemeColor('charts.orange'));
+      default: return new vscode.ThemeIcon('info', new vscode.ThemeColor('charts.blue'));
+    }
+  }
+
+  private indexing(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
+    const items: UcTreeItem[] = [];
+
+    // ── Requirements ──────────────────────────────────────────────
+    items.push(section('Requirements', state.requirements.map((r) => {
+      const it = item(r.label, {
+        iconPath: this.requirementIcon(r.status),
+        description: r.status === 'ok' ? undefined : r.status,
+        tooltip: r.detail,
+      });
+      if (r.fixCommand) {
+        it.command = { command: r.fixCommand, title: `Fix: ${r.label}` };
+      }
+      return it;
+    })));
+
+    // ── Game index (clangd background shards) ─────────────────────
+    const idx = state.index;
+    const gameChildren: UcTreeItem[] = [];
+    if (idx && idx.fileCount > 0) {
+      gameChildren.push(item(idx.indexing ? 'Indexing…' : 'Idle', {
+        description: `${idx.fileCount} files`,
+        iconPath: new vscode.ThemeIcon(idx.indexing ? 'sync~spin' : 'check'),
+      }));
+    } else {
+      gameChildren.push(item('No index shards yet', { iconPath: new vscode.ThemeIcon('circle-outline') }));
+    }
+    gameChildren.push(item('Rebuild Game Index', {
+      command: { command: 'uconnect.rebuildGameIndex', title: 'Rebuild' },
+      iconPath: new vscode.ThemeIcon('refresh'),
+    }));
+    items.push(section('Game Index (project)', gameChildren));
+
+    // ── Engine index (shared static .idx via --index-file) ────────
+    const ei = snap?.engineIndex ?? null;
+    const engChildren: UcTreeItem[] = [];
+    if (state.engineIndexBuilding) {
+      const b = state.engineIndexBuilding;
+      engChildren.push(item('Building…', {
+        description: b.total > 0 ? `${b.done}/${b.total} TUs` : 'starting',
+        iconPath: new vscode.ThemeIcon('sync~spin'),
+      }));
+    } else if (ei) {
+      const stateLabel = ei.state === 'ready' ? 'Ready' : ei.state === 'stale' ? 'Stale' : 'Not built';
+      const sizeMb = ei.sizeBytes > 0 ? ` — ${(ei.sizeBytes / 1024 / 1024).toFixed(0)} MB` : '';
+      const built = ei.builtAt ? ` — built ${new Date(ei.builtAt).toLocaleDateString()}` : '';
+      engChildren.push(item(stateLabel, {
+        description: `${ei.headerCount ?? '?'} headers${sizeMb}${built}`,
+        iconPath: new vscode.ThemeIcon(ei.state === 'ready' ? 'check' : ei.state === 'stale' ? 'warning' : 'circle-outline'),
+        tooltip: ei.idxPath,
+      }));
+    } else {
+      engChildren.push(item('No engine resolved', { iconPath: new vscode.ThemeIcon('warning') }));
+    }
+    engChildren.push(item(ei?.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index', {
+      command: { command: 'uconnect.buildEngineIndex', title: 'Build' },
+      iconPath: new vscode.ThemeIcon('database'),
+    }));
+    if (ei && ei.state !== 'missing') {
+      engChildren.push(item('Reveal Index File', {
+        command: { command: 'revealFileInOS', title: 'Reveal', arguments: [vscode.Uri.file(ei.idxPath)] },
+        iconPath: new vscode.ThemeIcon('folder-opened'),
+      }));
+    }
+    items.push(section('Engine Index (shared static)', engChildren));
+
+    // ── Declaration index (type-name completion) ──────────────────
+    const declChildren: UcTreeItem[] = [];
+    declChildren.push(item(state.declIndexStats ? `${state.declIndexStats.count} symbols` : 'Not ready', {
+      iconPath: new vscode.ThemeIcon('symbol-class'),
+      tooltip: 'Lightweight header-declaration index powering type-name completion (engine + project).',
+    }));
+    declChildren.push(item('Rebuild Declaration Index', {
+      command: { command: 'uconnect.rebuildDeclIndex', title: 'Rebuild' },
+      iconPath: new vscode.ThemeIcon('refresh'),
+    }));
+    items.push(section('Declaration Index', declChildren));
+
+    return items;
+  }
+
   private engine(_state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
     if (!snap) return [item('Refreshing…')];
     const eng = snap.engine;
@@ -189,7 +284,7 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
 
     const idx = state.index;
     if (idx && idx.fileCount > 0) {
-      items.push(section('Background Index', [
+      items.push(section('Project Index (clangd shards)', [
         item(idx.indexing ? 'Indexing…' : 'Idle', {
           description: `${idx.fileCount} files`,
           iconPath: new vscode.ThemeIcon(idx.indexing ? 'sync~spin' : 'check'),

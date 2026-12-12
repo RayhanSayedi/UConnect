@@ -47,6 +47,31 @@ export class IndexMonitor {
     if (dir) this.poll(); // immediate first reading
   }
 
+  /** Directory currently monitored (null when disabled). */
+  getIndexDir(): string | null {
+    return this.indexDir;
+  }
+
+  /** Delete all index shards so clangd rebuilds from scratch on restart. */
+  async clear(): Promise<number> {
+    if (!this.indexDir) return 0;
+    let removed = 0;
+    try {
+      for (const e of fs.readdirSync(this.indexDir, { withFileTypes: true })) {
+        if (!e.isFile() || !e.name.endsWith('.idx')) continue;
+        fs.rmSync(path.join(this.indexDir, e.name), { force: true });
+        removed++;
+      }
+    } catch {
+      return 0;
+    }
+    this.lastCount = -1;
+    this.stablePolls = 0;
+    this.update({ fileCount: 0, indexing: false, lastGrowthAt: this.status.lastGrowthAt });
+    log.info(`Cleared ${removed} index shards`);
+    return removed;
+  }
+
   start(): void {
     if (this.timer) return;
     this.timer = setInterval(() => this.poll(), this.pollMs);

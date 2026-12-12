@@ -5,6 +5,7 @@ import { ClangdInfo, CompDbInfo, EngineInfo } from '../core/types';
 import { UConnectConfig } from '../core/config';
 import { Logger } from '../core/logger';
 import { resolveBundledCompiler } from '../unreal/engine';
+import { engineStaticIndexFile } from '../index/engineIndex';
 import { getPlatform } from '../platform/paths';
 
 const log = new Logger('clangd.manager');
@@ -84,6 +85,13 @@ export class ClangdManager {
         // Exact-path glob: only the driver recorded in compile_commands.json.
         args.push(`--query-driver=${bundled}`);
       }
+    }
+
+    // Shared per-engine static index (built once via clangd-indexer).
+    // Coexists with the per-project background index.
+    const staticIndex = engineStaticIndexFile(engine, config);
+    if (staticIndex) {
+      args.push(`--index-file=${staticIndex}`);
     }
 
     // Background-index worker threads (0 = clangd default ≈ #cores).

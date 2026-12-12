@@ -73,6 +73,15 @@ export interface EnvIssue {
   actionCommand?: string;
 }
 
+export interface EngineIndexInfo {
+  /** 'missing' | 'ready' | 'stale' — see src/index/engineIndex.ts */
+  state: 'missing' | 'ready' | 'stale';
+  idxPath: string;
+  sizeBytes: number;
+  builtAt: number | null;
+  headerCount: number | null;
+}
+
 export interface EnvSnapshot {
   project: ProjectInfo | null;
   engine: EngineInfo | null;
@@ -80,6 +89,8 @@ export interface EnvSnapshot {
   compDb: CompDbInfo | null;
   buildTargets: BuildTargetInfo[];
   issues: EnvIssue[];
+  /** Static engine index status (shared per-engine clangd --index-file). */
+  engineIndex?: EngineIndexInfo | null;
   /** Wall-clock ms spent computing the snapshot. */
   elapsedMs: number;
   /** True when the managed compile DB was rewritten during this snapshot. */

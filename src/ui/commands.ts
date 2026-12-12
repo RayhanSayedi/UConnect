@@ -1,12 +1,22 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { EnvSnapshot, EngineInfo } from '../core/types';
 import { getConfig, UConnectConfig } from '../core/config';
 import { getWorkspaceContext, setSelectedEnginePath } from '../core/environment';
+import { getPlatform } from '../platform/paths';
 import { defaultEngineSearchRoots, discoverEngines } from '../unreal/engine';
 import { generateCompilationDatabase } from '../compdb/generate';
 import { ClangdManager } from '../clangd/manager';
-import { installManagedClangd } from '../clangd/install';
-import * as path from 'path';
+import { installManagedClangd, installManagedClangdIndexer } from '../clangd/install';
+import { IndexMonitor } from '../clangd/indexMonitor';
+import { probeToolVersion } from '../clangd/discovery';
+import {
+  detectEngineIndex,
+  findClangdIndexer,
+  runEngineIndexBuild,
+} from '../index/engineIndex';
 import { UbtRunner, pickTarget } from '../build/ubt';
 import { BuildDiagnostics } from '../build/diagnostics';
 import { Logger } from '../core/logger';
@@ -25,6 +35,11 @@ export interface CommandContext {
   buildDiagnostics: BuildDiagnostics;
   addBuildHistory: (entry: BuildHistoryEntry) => void;
   extensionContext: vscode.ExtensionContext;
+  indexMonitor: IndexMonitor;
+  indexOutput: vscode.OutputChannel;
+  managedIndexerDir: string;
+  setEngineIndexProgress: (p: { done: number; total: number } | null) => void;
+  rebuildDeclIndex: () => Promise<void>;
 }
 
 export interface BuildHistoryEntry {
@@ -173,6 +188,182 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   disposables.push(vscode.commands.registerCommand('uconnect.buildEditor', () => runBuild(ctx, 'editor')));
   disposables.push(vscode.commands.registerCommand('uconnect.buildGame', () => runBuild(ctx, 'game')));
 
+  disposables.push(vscode.commands.registerCommand('uconnect.buildEngineIndex', async () => {
+    const ensured = await ensureProjectAndEngine(ctx);
+    if (!ensured) return;
+    const { snap, config } = ensured;
+    const engine = snap.engine!;
+    const platform = getPlatform();
+
+    const indexer = findClangdIndexer(
+      snap.clangd?.path ?? null, config.clangdIndexerPath, ctx.managedIndexerDir, platform,
+    );
+    if (!indexer) {
+      const install = await vscode.window.showWarningMessage(
+        'UConnect: clangd-indexer not found — it is required to build the engine index. Install it now?',
+        'Install clangd-indexer', 'Cancel',
+      );
+      if (install === 'Install clangd-indexer') {
+        await vscode.commands.executeCommand('uconnect.installClangdIndexer');
+      }
+      return;
+    }
+
+    const existing = detectEngineIndex(engine);
+    const proceed = await vscode.window.showWarningMessage(
+      `Build the shared engine index for UE ${engine.version}?\n\n` +
+      'This runs clangd-indexer over ~28k engine headers — it can take HOURS on first build. ' +
+      'It runs at low priority and the result is shared by every project on this engine.',
+      { modal: true },
+      existing.state === 'ready' ? 'Rebuild' : 'Build',
+    );
+    if (!proceed) return;
+
+    const indexerVersion = await probeToolVersion(indexer).catch(() => null);
+    ctx.indexOutput.show(true);
+    ctx.indexOutput.appendLine(`Building engine index for ${engine.rootPath} (UE ${engine.version})`);
+    ctx.indexOutput.appendLine(`Indexer: ${indexer} (${indexerVersion ?? 'unknown version'})`);
+
+    try {
+      const result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `UConnect: building engine index (${engine.version})…`,
+          cancellable: true,
+        },
+        async (_progress, token) =>
+          runEngineIndexBuild(engine, indexer, indexerVersion, platform, config, {
+            onProgress: (done, total) => {
+              ctx.setEngineIndexProgress({ done, total });
+              _progress.report({ message: `${done}/${total} TUs` });
+            },
+            onLog: (line) => ctx.indexOutput.appendLine(line),
+            isCancelled: () => token.isCancellationRequested,
+          }, snap.project?.projectDir ?? null),
+      );
+      ctx.setEngineIndexProgress(null);
+      ctx.indexOutput.appendLine(`Engine index ready: ${result.idxPath}`);
+      vscode.window.showInformationMessage(
+        `UConnect: engine index built (${(result.meta.sizeBytes / 1024 / 1024).toFixed(0)} MB). Restarting clangd…`,
+      );
+      await ctx.refresh();
+      // clangd only picks up --index-file at startup.
+      const st = ctx.clangdManager.getState();
+      const snapNow = ctx.getSnapshot();
+      if (snapNow?.clangd && (st.state === 'running' || st.state === 'error')) {
+        await ctx.clangdManager.restart({
+          clangd: snapNow.clangd,
+          config: getConfig(),
+          compDb: snapNow.compDb,
+          engine: snapNow.engine,
+        }).catch((e) => log.error('post-index clangd restart failed', e));
+      }
+    } catch (e) {
+      ctx.setEngineIndexProgress(null);
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!/cancelled/i.test(msg)) {
+        vscode.window.showErrorMessage(`UConnect: engine index build failed: ${msg}`);
+      }
+    }
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.rebuildGameIndex', async () => {
+    const dir = ctx.indexMonitor.getIndexDir();
+    if (!dir) {
+      vscode.window.showWarningMessage('UConnect: no compilation database directory to clear.');
+      return;
+    }
+    const proceed = await vscode.window.showWarningMessage(
+      'Delete all clangd index shards and restart clangd? The project index will be rebuilt from scratch (fast for game code only).',
+      { modal: false },
+      'Rebuild',
+    );
+    if (proceed !== 'Rebuild') return;
+    const removed = await ctx.indexMonitor.clear();
+    const snap = ctx.getSnapshot();
+    if (snap?.clangd) {
+      await ctx.clangdManager.restart({
+        clangd: snap.clangd,
+        config: getConfig(),
+        compDb: snap.compDb,
+        engine: snap.engine,
+      }).catch((e) => log.error('clangd restart after index clear failed', e));
+    }
+    vscode.window.showInformationMessage(`UConnect: cleared ${removed} index shards; clangd restarted.`);
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.rebuildDeclIndex', async () => {
+    await ctx.rebuildDeclIndex();
+    vscode.window.showInformationMessage('UConnect: declaration index rebuilt.');
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.installClangdIndexer', async () => {
+    const platform = getPlatform();
+    interface IndexerPick extends vscode.QuickPickItem { id: string }
+    const picks: IndexerPick[] = [
+      {
+        id: 'managed',
+        label: '$(cloud-download) Managed download',
+        description: 'Download indexing tools (~200 MB) into UConnect storage',
+        detail: `Latest clangd release from GitHub → ${ctx.managedIndexerDir}`,
+      },
+      {
+        id: 'user',
+        label: '$(terminal-linux) Install for current user',
+        description: '~/.local — no sudo required',
+        detail: platform.isLinux
+          ? 'Extracts to ~/.local/opt/uconnect-clangd-indexer + symlinks ~/.local/bin/clangd-indexer'
+          : 'Not supported on this platform',
+      },
+      {
+        id: 'instructions',
+        label: '$(info) Install instructions',
+        description: 'Use your system package manager',
+      },
+    ];
+    const picked = await vscode.window.showQuickPick(picks, { placeHolder: 'Install clangd-indexer' });
+    if (!picked) return;
+
+    if (picked.id === 'instructions') {
+      const hint = platform.isLinux
+        ? 'Linux: sudo pacman -S clang-tools-extra (Arch) · sudo apt install clang-tools (Debian/Ubuntu)\nOr download clangd_indexing_tools-*.zip from https://github.com/clangd/clangd/releases'
+        : platform.isMac
+          ? 'macOS: brew install llvm (provides clangd-indexer)'
+          : 'Windows: download LLVM/clangd binaries including clangd-indexer';
+      vscode.window.showInformationMessage(`UConnect: clangd-indexer install\n\n${hint}`, { modal: true });
+      return;
+    }
+
+    const targetDir = picked.id === 'managed'
+      ? ctx.managedIndexerDir
+      : path.join(os.homedir(), '.local', 'opt', 'uconnect-clangd-indexer');
+
+    try {
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'UConnect: downloading clangd-indexer…', cancellable: false },
+        (progress) => installManagedClangdIndexer(targetDir, undefined, (p) => {
+          if (p.total) {
+            const pct = Math.round((p.received / p.total) * 100);
+            progress.report({ message: `${pct}%` });
+          }
+        }),
+      );
+      if (picked.id === 'user') {
+        // Symlink into ~/.local/bin so PATH discovery finds it.
+        const binDir = path.join(os.homedir(), '.local', 'bin');
+        fs.mkdirSync(binDir, { recursive: true });
+        const link = path.join(binDir, 'clangd-indexer');
+        try { fs.rmSync(link, { force: true }); } catch { /* ignore */ }
+        fs.symlinkSync(result.path, link);
+        log.info(`Symlinked ${link} -> ${result.path}`);
+      }
+      vscode.window.showInformationMessage(`UConnect: clangd-indexer installed (${result.version}).`);
+      await ctx.refresh();
+    } catch (e) {
+      vscode.window.showErrorMessage(`UConnect: clangd-indexer install failed: ${e instanceof Error ? e.message : e}`);
+    }
+  }));
+
   disposables.push(vscode.commands.registerCommand('uconnect.openLogs', (channelName?: string) => {
     if (channelName) {
       const ch = vscode.window.createOutputChannel(channelName);
@@ -216,6 +407,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       { label: '$(folder-opened) Select Unreal Engine', command: 'uconnect.selectEngine' },
       { label: '$(database) Generate Compilation Database', command: 'uconnect.generateCompilationDatabase' },
       { label: '$(debug-restart) Restart clangd', command: 'uconnect.restartClangd' },
+      { label: '$(database) Build Engine Index', command: 'uconnect.buildEngineIndex' },
+      { label: '$(refresh) Rebuild Game Index', command: 'uconnect.rebuildGameIndex' },
       { label: '$(tools) Build Editor', command: 'uconnect.buildEditor' },
       { label: '$(tools) Build Game', command: 'uconnect.buildGame' },
       { label: '$(output) Open Logs', command: 'uconnect.openLogs' },

@@ -8,7 +8,7 @@ import { exeCandidates, expandHome, pathEnvEntries, PlatformInfo } from '../plat
 const log = new Logger('clangd.discovery');
 
 /** Directories checked in addition to PATH, in order. */
-function extraSearchDirs(info: PlatformInfo): string[] {
+export function extraSearchDirs(info: PlatformInfo): string[] {
   const dirs: string[] = [];
   if (info.isLinux) {
     dirs.push(
@@ -26,7 +26,8 @@ function extraSearchDirs(info: PlatformInfo): string[] {
   return dirs;
 }
 
-export function findClangdBinary(
+export function findToolBinary(
+  toolName: string,
   explicitPath: string,
   info: PlatformInfo,
   pathEnv: string | undefined = process.env.PATH,
@@ -39,7 +40,7 @@ export function findClangdBinary(
   }
 
   for (const dir of [...pathEnvEntries(pathEnv), ...extraSearchDirs(info)]) {
-    for (const exe of exeCandidates('clangd', info)) {
+    for (const exe of exeCandidates(toolName, info)) {
       candidates.push(path.join(dir, exe));
     }
   }
@@ -54,6 +55,14 @@ export function findClangdBinary(
   return null;
 }
 
+export function findClangdBinary(
+  explicitPath: string,
+  info: PlatformInfo,
+  pathEnv: string | undefined = process.env.PATH,
+): string | null {
+  return findToolBinary('clangd', explicitPath, info, pathEnv);
+}
+
 function isExecutable(p: string): boolean {
   try {
     fs.accessSync(p, fs.constants.X_OK);
@@ -63,21 +72,25 @@ function isExecutable(p: string): boolean {
   }
 }
 
-/** Run `clangd --version` and extract the version line. Returns null on failure. */
-export function probeClangdVersion(binaryPath: string, timeoutMs = 5000): Promise<string | null> {
+/** Run `<binary> --version` and extract a version string. Returns null on failure. */
+export function probeToolVersion(binaryPath: string, timeoutMs = 5000): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(binaryPath, ['--version'], { timeout: timeoutMs }, (err, stdout) => {
       if (err) {
-        log.warn(`clangd --version failed for ${binaryPath}`, err.message);
+        log.warn(`--version failed for ${binaryPath}`, err.message);
         resolve(null);
         return;
       }
       const firstLine = stdout.split('\n')[0]?.trim() ?? '';
-      // e.g. "clangd version 23.1.5"
-      const m = firstLine.match(/clangd version\s+(\S+)/i);
+      // e.g. "clangd version 23.1.5" or "LLVM version 23.1.0"
+      const m = firstLine.match(/(?:clangd|LLVM) version\s+(\S+)/i) ?? firstLine.match(/version\s+(\S+)/i);
       resolve(m ? m[1]! : firstLine || null);
     });
   });
+}
+
+export function probeClangdVersion(binaryPath: string, timeoutMs = 5000): Promise<string | null> {
+  return probeToolVersion(binaryPath, timeoutMs);
 }
 
 export async function detectClangd(

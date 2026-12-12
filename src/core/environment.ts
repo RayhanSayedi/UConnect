@@ -12,6 +12,7 @@ import { detectClangd } from '../clangd/discovery';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
 import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags, engineHeaderFiles } from '../unreal/includePaths';
 import { syncManagedDb, MANAGED_DIR, CompileCommandEntry } from '../compdb/managed';
+import { detectEngineIndex } from '../index/engineIndex';
 import { isCompileDbStale } from '../compdb/staleness';
 import { Logger } from './logger';
 
@@ -235,11 +236,18 @@ export async function buildEnvSnapshot(
           path.join(project.projectDir, 'Intermediate', 'Build'),
         ], platformDir));
 
-        if (config.clangdEngineIndex) {
+        // A ready static engine index (--index-file) already covers engine
+        // headers — skip the expensive per-project TU injection entirely.
+        const staticIndexReady = config.clangdEngineStaticIndex && engine
+          ? detectEngineIndex(engine).state === 'ready'
+          : false;
+        if (config.clangdEngineIndex && !staticIndexReady) {
           extraEntries = buildEngineIndexEntries(
             project.projectDir, sourceDb.path, flags,
             engine.rootPath, platformDir,
           );
+        } else if (config.clangdEngineIndex && staticIndexReady) {
+          log.info('Static engine index present — skipping clangdEngineIndex TU injection');
         }
       }
       const synced = syncManagedDb(project.projectDir, sourceDb.path, flags, extraEntries);
@@ -295,6 +303,8 @@ export async function buildEnvSnapshot(
 
   // Standalone clangd extension conflict detection is handled in extension.ts (needs vscode.extensions).
 
+  const engineIndex = engine ? detectEngineIndex(engine) : null;
+
   const elapsedMs = Date.now() - start;
   log.info(`Environment snapshot built in ${elapsedMs}ms`, {
     project: project?.name,
@@ -314,6 +324,15 @@ export async function buildEnvSnapshot(
     issues,
     elapsedMs,
     compDbRefreshed,
+    engineIndex: engineIndex
+      ? {
+          state: engineIndex.state,
+          idxPath: engineIndex.idxPath,
+          sizeBytes: engineIndex.sizeBytes,
+          builtAt: engineIndex.builtAt,
+          headerCount: engineIndex.headerCount,
+        }
+      : null,
   };
 }
 

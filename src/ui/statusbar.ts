@@ -25,6 +25,11 @@ export class UConnectStatusBar {
 
     if (state.isBuilding) {
       this.item.text = '$(tools) UConnect: building';
+    } else if (state.engineIndexBuilding) {
+      const b = state.engineIndexBuilding;
+      this.item.text = b.total > 0
+        ? `$(sync~spin) UConnect: engine index ${b.done}/${b.total}`
+        : '$(sync~spin) UConnect: engine index';
     } else if (state.index?.indexing) {
       this.item.text = `$(sync~spin) UConnect indexing (${state.index.fileCount})`;
     } else if (state.clangdState === 'running') {
@@ -45,7 +50,16 @@ export class UConnectStatusBar {
     lines.push(`clangd: ${state.clangdState}${snap.clangd ? ` (${snap.clangd.version})` : ''}`);
     lines.push(snap.compDb ? `Compile DB: ${snap.compDb.entryCount} TUs` : 'Compile DB: none');
     if (state.index && state.index.fileCount > 0) {
-      lines.push(`Index: ${state.index.indexing ? 'indexing' : 'idle'} (${state.index.fileCount} files)`);
+      lines.push(`Game index: ${state.index.indexing ? 'indexing' : 'idle'} (${state.index.fileCount} files)`);
+    }
+    const ei = snap.engineIndex;
+    if (ei) {
+      const sizeMb = ei.sizeBytes > 0 ? ` (${(ei.sizeBytes / 1024 / 1024).toFixed(0)} MB)` : '';
+      lines.push(`Engine index: ${ei.state}${sizeMb}`);
+    }
+    const missingReqs = state.requirements.filter((r) => r.status === 'missing' || r.status === 'warn');
+    if (missingReqs.length > 0) {
+      lines.push(`Requirements: ${missingReqs.length} need attention`);
     }
     if (state.lastBuildResult) lines.push(`Last build: ${state.lastBuildResult}`);
     if (snap.issues.length) {

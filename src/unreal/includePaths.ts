@@ -12,12 +12,13 @@ const INCLUDE_DIR_NAMES = new Set(['Public', 'Classes']);
 
 const cache = new Map<string, { dirs: string[]; apiDefines: string[] }>();
 
-const DEFINE_RE = /^#define\s+([A-Za-z_]\w*)\s+DLLEXPORT/m;
+const DEFINE_RE = /^#define\s+([A-Za-z_]\w*)\s+DLLEXPORT/gm;
 
 /**
  * Recursively scan `<dir>` for UBT `Definitions.*.h` files and collect the
- * module's own `<MOD>_API` macro names (the DLLEXPORT one; dependency APIs
- * appear as DLLIMPORT). Returned as `-D<NAME>=` flags (empty define — the
+ * module's own DLLEXPORT macro names (`<MOD>_API`, `<MOD>_NON_ATTRIBUTED_API`,
+ * ...; dependency APIs appear as DLLIMPORT). Returned as `-D<NAME>=` flags
+ * (empty define — the
  * real value only affects symbol visibility, irrelevant for IntelliSense).
  */
 function scanApiDefines(dir: string, out: Set<string>): void {
@@ -33,9 +34,8 @@ function scanApiDefines(dir: string, out: Set<string>): void {
       if (!SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) scanApiDefines(full, out);
     } else if (e.isFile() && /^Definitions\..*\.h$/.test(e.name)) {
       try {
-        const head = fs.readFileSync(full, 'utf8').slice(0, 8192);
-        const m = DEFINE_RE.exec(head);
-        if (m) out.add(`-D${m[1]}=`);
+        const head = fs.readFileSync(full, 'utf8').slice(0, 16384);
+        for (const m of head.matchAll(DEFINE_RE)) out.add(`-D${m[1]}=`);
       } catch {
         // unreadable — skip
       }
@@ -148,7 +148,9 @@ export function engineIncludeInfo(engineRoot: string, platformDir: string): Engi
   }
 
   const result = {
-    dirs: [...dirs].sort(),
+    // Non-module include dirs (e.g. Engine/Shaders/Shared) ride along so both
+    // the managed compile DB and the engine index see them.
+    dirs: [...new Set([...dirs, ...engineSharedIncludeDirs(engineRoot)])].sort(),
     apiDefines: [...apiDefines].sort(),
   };
   cache.set(key, result);
@@ -178,6 +180,79 @@ export function centralApiDefines(roots: string[], platformDir: string): string[
 /** `-I<dir>` flags for every collected include dir. */
 export function includeFlags(dirs: string[]): string[] {
   return dirs.map((d) => `-I${d}`);
+}
+
+/**
+ * Extra engine include dirs outside the Public/Classes convention —
+ * e.g. Engine/Shaders/Shared holds LightDefinitions.h etc.
+ */
+export function engineSharedIncludeDirs(engineRoot: string): string[] {
+  const dirs: string[] = [];
+  const candidates = [
+    path.join(engineRoot, 'Engine', 'Shaders', 'Shared'),
+  ];
+  for (const c of candidates) {
+    if (isDir(c) && !dirs.includes(c)) dirs.push(c);
+  }
+  return dirs;
+}
+
+/**
+ * Locate a UBT-generated `Definitions.h` that carries the core build defines
+ * (UE_BUILD_*, WITH_EDITOR, IS_MONOLITHIC, ...). Prefers the engine's own
+ * Intermediate tree; falls back to any `Development` target dir, then to a
+ * caller-supplied project Intermediate root (binary engine installs may not
+ * ship Engine/Intermediate/Build).
+ */
+export function findEngineDefinitionsHeader(
+  engineRoot: string,
+  platformDir: string,
+  projectDir?: string | null,
+): string | null {
+  const roots = [
+    path.join(engineRoot, 'Engine', 'Intermediate', 'Build'),
+    projectDir ? path.join(projectDir, 'Intermediate', 'Build') : null,
+  ].filter((r): r is string => !!r);
+
+  for (const buildRoot of roots) {
+    const platDir = path.join(buildRoot, platformDir);
+    const candidates = collectDefinitionsHeaders(platDir);
+    if (candidates.length === 0) continue;
+    // Prefer a bare Definitions.h inside a Development config dir.
+    const devBare = candidates.find((c) => c.inDevelopment && c.bare);
+    if (devBare) return devBare.path;
+    const devAny = candidates.find((c) => c.inDevelopment);
+    if (devAny) return devAny.path;
+    return candidates[0]!.path;
+  }
+  return null;
+}
+
+interface DefinitionsCandidate {
+  path: string;
+  bare: boolean;
+  inDevelopment: boolean;
+}
+
+/** Bounded recursive scan for `Definitions*.h` under a Build/<platform> tree. */
+function collectDefinitionsHeaders(dir: string, inDevelopment = false, depth = 0, out: DefinitionsCandidate[] = []): DefinitionsCandidate[] {
+  if (depth > 8) return out;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (SKIP_DIRS.has(e.name) || e.name.startsWith('.')) continue;
+      collectDefinitionsHeaders(full, inDevelopment || e.name === 'Development', depth + 1, out);
+    } else if (e.isFile() && /^Definitions(\..*)?\.h$/.test(e.name)) {
+      out.push({ path: full, bare: e.name === 'Definitions.h', inDevelopment });
+    }
+  }
+  return out;
 }
 
 /**
