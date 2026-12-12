@@ -156,6 +156,8 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
 
     const action = new vscode.CodeAction(`Forward declare ${typeName}`, vscode.CodeActionKind.QuickFix);
     action.diagnostics = [diag];
+    // Preferred fix — VS Code's only ordering/default lever.
+    action.isPreferred = true;
     action.edit = new vscode.WorkspaceEdit();
     action.edit.insert(document.uri, new vscode.Position(insertLine, 0), `${prefix}${decl}\n${suffix}`);
     return action;
@@ -176,9 +178,6 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     if (!document.getText().includes(include)) {
       const addInclude = new vscode.CodeAction(`Add ${include}`, vscode.CodeActionKind.QuickFix);
       addInclude.diagnostics = [diag];
-      // Mark as the preferred fix — VS Code's only ordering lever; the
-      // auto-import is the Rider-equivalent default action.
-      addInclude.isPreferred = true;
       addInclude.edit = new vscode.WorkspaceEdit();
       addInclude.edit.insert(document.uri, new vscode.Position(includeInsertLine(document), 0), `${include}\n`);
       actions.push(addInclude);
