@@ -223,14 +223,12 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       `Build the shared engine index for UE ${engine.version}?\n\n` +
       'This runs clangd-indexer over ~28k engine headers — it can take HOURS on first build. ' +
       'It runs at low priority and the result is shared by every project on this engine.\n\n' +
-      'WARNING: the index cannot be resumed. Stopping the build, pausing it and then shutting ' +
-      'down or restarting the PC, or a crash will discard ALL progress — the next build starts ' +
-      'from scratch.',
+      'WARNING: stopping the build, pausing it and then shutting down or restarting the PC, ' +
+      'or a crash will discard ALL progress — the next build starts from scratch.',
       { modal: true },
       existing.state === 'ready' ? 'Rebuild' : 'Build',
-      'Cancel',
     );
-    if (proceed !== (existing.state === 'ready' ? 'Rebuild' : 'Build')) return;
+    if (!proceed) return;
 
     const indexerVersion = await probeToolVersion(indexer).catch(() => null);
     log.info(`Building engine index for ${engine.rootPath} (UE ${engine.version})`);
