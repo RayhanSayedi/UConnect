@@ -272,6 +272,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       'so the next build starts from scratch.\n\n' +
       'Note: Pausing does NOT protect progress. A paused build that is killed by a PC ' +
       'shutdown or restart loses everything just the same.',
+      { modal: true },
       'Stop Build',
       'Keep Building',
     );
