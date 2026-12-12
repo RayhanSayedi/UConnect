@@ -128,16 +128,29 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     const decl = `class ${typeName};`;
     if (document.getText().includes(decl)) return null;
 
-    // After the last #include of any kind — .generated.h stays the last
-    // include, and declarations belong below the whole include block.
-    let insertLine = 0;
+    // Group with existing forward declarations when present (e.g. a second
+    // `class X;` fix should land right under the first, not after a blank).
+    const fwdRe = /^\s*(?:class|struct)\s+[A-Za-z_]\w*\s*;/;
+    let lastFwd = -1;
     const max = Math.min(document.lineCount, 200);
     for (let i = 0; i < max; i++) {
-      if (document.lineAt(i).text.trimStart().startsWith('#include')) insertLine = i + 1;
+      if (fwdRe.test(document.lineAt(i).text)) lastFwd = i;
     }
-    // Blank line before the declaration and after it when the next line
-    // isn't already blank.
-    const prefix = insertLine > 0 ? '\n' : '';
+    let insertLine: number;
+    let prefix: string;
+    if (lastFwd >= 0) {
+      insertLine = lastFwd + 1;
+      prefix = '';
+    } else {
+      // After the last #include of any kind — .generated.h stays the last
+      // include, and declarations belong below the whole include block.
+      insertLine = 0;
+      for (let i = 0; i < max; i++) {
+        if (document.lineAt(i).text.trimStart().startsWith('#include')) insertLine = i + 1;
+      }
+      prefix = insertLine > 0 ? '\n' : '';
+    }
+    // Blank line after the declaration when the next line isn't already blank.
     const nextBlank = insertLine >= document.lineCount || document.lineAt(insertLine).text.trim() === '';
     const suffix = nextBlank ? '' : '\n';
 

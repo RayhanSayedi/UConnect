@@ -280,7 +280,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const editor = await vscode.window.showTextDocument(doc);
         const pos = new vscode.Position(line, 0);
         editor.selection = new vscode.Selection(pos, pos);
-        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+        // Minimal scroll — only if the line is outside the viewport.
+        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         await vscode.commands.executeCommand('editor.action.quickFix');
       } catch (e) {
         logger.error('applyTypeFix failed', e);
