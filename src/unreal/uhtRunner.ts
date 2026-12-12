@@ -280,10 +280,28 @@ export class UhtService {
     const snap = this.deps.getSnapshot();
     if (!snap?.project) return [];
     const platformDir = platformDirName(this.deps.platform);
+    // Intermediate/Build/<plat>/<DIR>/Inc/... uses UBT *platform* target
+    // monikers (UnrealEditor/UnrealGame/UnrealServer), NOT project target
+    // names (UConnectProbeEditor). Map dir -> target kind.
+    const DIR_TO_KIND: Record<string, BuildTargetInfo['kind']> = {
+      UnrealEditor: 'editor',
+      UnrealGame: 'game',
+      UnrealServer: 'server',
+    };
     const needed = new Set<string>();
     const editorFallback = () => {
       const editor = snap.buildTargets.find((t) => t.kind === 'editor') ?? snap.buildTargets[0];
       if (editor) needed.add(editor.name);
+    };
+    const addForDir = (dirName: string | null) => {
+      if (!dirName) return;
+      const kind = DIR_TO_KIND[dirName];
+      if (kind) {
+        for (const t of snap.buildTargets.filter((t) => t.kind === kind)) needed.add(t.name);
+        return;
+      }
+      // Non-standard dir name — try exact target-name match.
+      if (snap.buildTargets.some((t) => t.name === dirName)) needed.add(dirName);
     };
     for (const s of this.staleHeaders()) {
       const candidates = findGeneratedHeaders(s.path, snap.project.projectDir, platformDir);
@@ -293,9 +311,7 @@ export class UhtService {
         editorFallback();
         continue;
       }
-      for (const cand of candidates) {
-        if (cand.targetName) needed.add(cand.targetName);
-      }
+      for (const cand of candidates) addForDir(cand.targetName);
     }
     return snap.buildTargets.filter((t) => needed.has(t.name));
   }
