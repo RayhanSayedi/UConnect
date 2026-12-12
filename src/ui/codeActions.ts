@@ -62,6 +62,7 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     if (!/\.(h|hh|hpp|hxx|c|cc|cpp|cxx|m|mm|inl|ixx)$/i.test(document.fileName)) {
       return actions;
     }
+    log.info(`UE quick-fix invoked: ${document.fileName} — ${diags.length} diagnostic(s) in context: ${diags.map((d) => d.message.slice(0, 80)).join(' | ')}`);
 
     const candidates: Array<{ typeName: string; diag: vscode.Diagnostic }> = [];
     for (const diag of diags) {
