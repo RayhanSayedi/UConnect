@@ -200,6 +200,11 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const engine = snap.engine!;
     const platform = getPlatform();
 
+    if (engineIndexBuildActive(engine)) {
+      vscode.window.showInformationMessage('UConnect: an engine index build is already running — track it in the Indexing panel.');
+      return;
+    }
+
     const indexer = findClangdIndexer(
       snap.clangd?.path ?? null, config.clangdIndexerPath, ctx.managedIndexerDir, platform,
     );

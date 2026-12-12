@@ -73,9 +73,10 @@ export function engineIndexPaths(engine: EngineInfo): EngineIndexPaths {
     dbPath: path.join(workDir, 'compile_commands.json'),
     rspPath: path.join(workDir, 'engine_index.rsp'),
     idxPath,
-    // Stable name (no pid) — the detached build must be addressable after
-    // an extension-host restart. Orphans are cleaned by prepareEngineIndexDb.
-    tmpIdxPath: `${idxPath}.tmp`,
+    // Unique per launch but stored in build_state.json, so the detached
+    // build stays addressable across extension-host restarts. Orphans
+    // from crashed builds are cleaned by prepareEngineIndexDb.
+    tmpIdxPath: `${idxPath}.tmp-${Date.now()}`,
     metaPath: `${idxPath}.json`,
   };
 }
@@ -260,6 +261,8 @@ export interface EngineIndexBuildState {
   threads: number;
   indexerVersion: string | null;
   startedAt: number;
+  /** Consecutive auto-restarts after external interruption (reboot/crash). */
+  restarts: number;
 }
 
 export interface EngineIndexProgress {
@@ -364,8 +367,12 @@ export function stopEngineIndexBuild(engine: EngineInfo): void {
   if (!st) return;
   if (engineIndexProcState(st.pid) === 'paused') killEngineIndexGroup(st.pid, 'SIGCONT');
   killEngineIndexGroup(st.pid, 'SIGTERM');
-  // SIGKILL fallback if SIGTERM doesn't take within a few seconds is left
-  // to the finalize path — the state file is cleared once the pid dies.
+  // Clear state immediately: otherwise finalize would see a dead pid with
+  // no exit code and mistake the user-initiated stop for an interruption,
+  // triggering an auto-restart. The tmp idx is orphaned and cleaned by the
+  // next build's prepareEngineIndexDb.
+  clearEngineIndexBuild(engine);
+  try { fs.rmSync(st.tmpIdxPath, { force: true }); } catch { /* ignore */ }
 }
 
 export function engineIndexBuildActive(engine: EngineInfo): boolean {
@@ -411,8 +418,10 @@ export function startEngineIndexBuild(
   info: PlatformInfo,
   config: UConnectConfig,
   projectDir?: string | null,
+  opts?: { autoRestart?: boolean },
 ): EngineIndexBuildState {
   const p = engineIndexPaths(engine);
+  const prev = readEngineIndexBuild(engine);
   const { headerCount } = prepareEngineIndexDb(engine, info, projectDir ?? null, config.clangdStandard || 'c++20');
 
   fs.mkdirSync(path.dirname(p.idxPath), { recursive: true });
@@ -450,6 +459,7 @@ export function startEngineIndexBuild(
     threads,
     indexerVersion,
     startedAt: Date.now(),
+    restarts: opts?.autoRestart ? (prev?.restarts ?? 0) + 1 : 0,
   };
 
   if (info.isLinux || info.isMac) {
@@ -491,22 +501,29 @@ export function startEngineIndexBuild(
   return state;
 }
 
-export type EngineIndexFinalizeResult = 'none' | 'running' | 'done' | 'failed';
+export type EngineIndexFinalizeResult = 'none' | 'running' | 'done' | 'failed' | 'interrupted';
 
 /**
  * Check a finished detached build: on exit-code 0, atomically rename the
  * tmp idx into place and write the meta sidecar; otherwise clean up.
- * Returns 'running' while the pid is alive.
+ * Returns 'running' while the pid is alive, and 'interrupted' when the
+ * wrapper was killed externally (reboot, power loss, group kill) — the
+ * exit-code file was never written. State and tmp are left in place so
+ * the caller can auto-restart or discard.
  */
 export function finalizeEngineIndexBuild(engine: EngineInfo): EngineIndexFinalizeResult {
   const st = readEngineIndexBuild(engine);
   if (!st) return 'none';
   if (engineIndexProcState(st.pid) !== 'dead') return 'running';
 
+  // No exit-code file means the wrapper script itself was killed before
+  // it could record the indexer's status — an external interruption.
+  if (!fs.existsSync(st.exitCodePath)) return 'interrupted';
+
   let code = -1;
   try {
     code = parseInt(fs.readFileSync(st.exitCodePath, 'utf8').trim(), 10);
-  } catch { /* wrapper died before writing */ }
+  } catch { /* unreadable */ }
 
   const tmpSize = (() => { try { return fs.statSync(st.tmpIdxPath).size; } catch { return 0; } })();
 
@@ -536,6 +553,15 @@ export function finalizeEngineIndexBuild(engine: EngineInfo): EngineIndexFinaliz
   fs.rmSync(st.tmpIdxPath, { force: true });
   log.warn(`Engine index build failed (exit code ${code}, tmp size ${tmpSize}) — see ${st.logPath}`);
   return 'failed';
+}
+
+/** Give up on an interrupted build: clear state and remove the tmp idx. */
+export function discardEngineIndexBuild(engine: EngineInfo): void {
+  const st = readEngineIndexBuild(engine);
+  clearEngineIndexBuild(engine);
+  if (st) {
+    try { fs.rmSync(st.tmpIdxPath, { force: true }); } catch { /* ignore */ }
+  }
 }
 
 /** True when clangd should be launched with --index-file for this engine. */
