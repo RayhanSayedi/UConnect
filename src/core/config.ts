@@ -14,7 +14,6 @@ export interface UConnectConfig {
   restartClangdAfterBuild: boolean;
   autoBuildOnMissingGeneratedHeader: boolean;
   clangdEngineIncludes: boolean;
-  clangdEngineIndex: boolean;
   clangdEngineStaticIndex: boolean;
   clangdIndexerPath: string;
   engineIndexThreads: number;
@@ -48,7 +47,6 @@ export function getConfig(): UConnectConfig {
     restartClangdAfterBuild: read<boolean>('restartClangdAfterBuild', true),
     autoBuildOnMissingGeneratedHeader: read<boolean>('autoBuildOnMissingGeneratedHeader', true),
     clangdEngineIncludes: read<boolean>('clangdEngineIncludes', true),
-    clangdEngineIndex: read<boolean>('clangdEngineIndex', false),
     clangdEngineStaticIndex: read<boolean>('clangdEngineStaticIndex', true),
     clangdIndexerPath: read<string>('clangdIndexerPath', ''),
     engineIndexThreads: Math.max(0, Math.min(16, read<number>('engineIndexThreads', 4))),

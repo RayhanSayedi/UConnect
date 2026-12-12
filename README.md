@@ -26,8 +26,9 @@ intelligence. Phase 1 target: fast, reliable Unreal C++ development on Linux.
     `.Build.cs`, enable the owning plugin in `.uproject`, open the header —
     also surfaced as inline CodeLens links.
   - Missing `.generated.h` detection with auto-build so UHT output appears.
-  - Optional full engine background index (`clangdEngineIndex`) for
-    engine-wide Find References — heavy first-time cost, persistent after.
+  - Shared static engine index (`clangdEngineStaticIndex` +
+    **UConnect: Build Engine Index**) — one `clangd-indexer` pass per engine
+    install, shared by every project via `--index-file`.
 - **Status dashboard** — Activity Bar sidebar (Overview / Engine / Toolchain /
   Build / Logs), status-bar indicator with live clangd indexing status.
 
@@ -79,7 +80,9 @@ Key ones:
 | `clangdStandard` | `"c++20"` | Standard injected into managed compile DB |
 | `clangdExtraFlags` | `[]` | Extra flags appended to every DB entry |
 | `clangdEngineIncludes` | `true` | Engine-wide `-I` dirs + `*_API` defines |
-| `clangdEngineIndex` | `false` | Index all engine headers as clangd TUs (slow first pass, enables engine-wide references) |
+| `clangdEngineStaticIndex` | `true` | Pass `--index-file` when a shared engine index exists (build via **UConnect: Build Engine Index**) |
+| `clangdIndexerPath` | `""` | Explicit `clangd-indexer` path (auto-detected otherwise) |
+| `engineIndexThreads` | `4` | Worker threads for the engine index build (`0` = half the cores, max 8) |
 | `clangdIndexWorkers` | `1` | clangd background-index worker threads |
 | `ueQuickFixes` | `true` | Forward-declare / module / plugin quick fixes |
 | `autoBuildOnMissingGeneratedHeader` | `true` | Auto-build when `.generated.h` is missing |

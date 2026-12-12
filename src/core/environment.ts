@@ -10,8 +10,8 @@ import { getEngineAdapter } from '../unreal/adapter';
 import { discoverBuildTargets } from '../unreal/targets';
 import { detectClangd } from '../clangd/discovery';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
-import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags, engineHeaderFiles } from '../unreal/includePaths';
-import { syncManagedDb, MANAGED_DIR, CompileCommandEntry } from '../compdb/managed';
+import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags } from '../unreal/includePaths';
+import { syncManagedDb } from '../compdb/managed';
 import { detectEngineIndex } from '../index/engineIndex';
 import { isCompileDbStale } from '../compdb/staleness';
 import { Logger } from './logger';
@@ -214,7 +214,6 @@ export async function buildEnvSnapshot(
     // Keep the UConnect-managed normalized DB in sync with the best UBT source.
     const candidates = discoverCompileDatabases(project);
     const sourceDb = candidates.find((c) => !c.managed) ?? null;
-    let extraEntries: CompileCommandEntry[] = [];
     if (sourceDb) {
       const flags = managedDbFlags(config);
       if (config.clangdEngineIncludes && engine) {
@@ -235,22 +234,8 @@ export async function buildEnvSnapshot(
           path.join(engine.rootPath, 'Engine', 'Intermediate', 'Build'),
           path.join(project.projectDir, 'Intermediate', 'Build'),
         ], platformDir));
-
-        // A ready static engine index (--index-file) already covers engine
-        // headers — skip the expensive per-project TU injection entirely.
-        const staticIndexReady = config.clangdEngineStaticIndex && engine
-          ? detectEngineIndex(engine).state === 'ready'
-          : false;
-        if (config.clangdEngineIndex && !staticIndexReady) {
-          extraEntries = buildEngineIndexEntries(
-            project.projectDir, sourceDb.path, flags,
-            engine.rootPath, platformDir,
-          );
-        } else if (config.clangdEngineIndex && staticIndexReady) {
-          log.info('Static engine index present — skipping clangdEngineIndex TU injection');
-        }
       }
-      const synced = syncManagedDb(project.projectDir, sourceDb.path, flags, extraEntries);
+      const synced = syncManagedDb(project.projectDir, sourceDb.path, flags);
       compDbRefreshed = synced?.refreshed ?? false;
       if (compDbRefreshed) {
         log.info(`Refreshed managed compile DB (${flags.join(' ') || 'no extra flags'})`);
@@ -334,42 +319,6 @@ export async function buildEnvSnapshot(
         }
       : null,
   };
-}
-
-/**
- * Build synthetic compile-DB entries for every engine Public/Classes header
- * so clangd's background index covers the whole engine (Rider-style). All
- * shared flags live in one response file to keep the JSON small.
- */
-function buildEngineIndexEntries(
-  projectDir: string,
-  sourceDbPath: string,
-  flags: string[],
-  engineRoot: string,
-  platformDir: string,
-): CompileCommandEntry[] {
-  try {
-    const src = JSON.parse(fs.readFileSync(sourceDbPath, 'utf8')) as Array<{ arguments?: string[] }>;
-    const compiler = src[0]?.arguments?.[0] ?? 'clang++';
-    const headers = engineHeaderFiles(engineRoot, platformDir);
-    if (headers.length === 0) return [];
-
-    const rspPath = path.join(projectDir, MANAGED_DIR, 'engine_headers.rsp');
-    fs.mkdirSync(path.dirname(rspPath), { recursive: true });
-    fs.writeFileSync(rspPath, flags.join('\n') + '\n');
-
-    const directory = path.join(engineRoot, 'Engine', 'Source');
-    const rspRef = `@${rspPath}`;
-    log.info(`Engine index: ${headers.length} header TUs via ${rspPath}`);
-    return headers.map((file) => ({
-      file,
-      arguments: [compiler, rspRef],
-      directory,
-    }));
-  } catch (e) {
-    log.warn('Failed to build engine index entries', e);
-    return [];
-  }
 }
 
 // Re-export for convenience
