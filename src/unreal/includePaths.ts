@@ -218,6 +218,13 @@ export function findEngineDefinitionsHeader(
     const platDir = path.join(buildRoot, platformDir);
     const candidates = collectDefinitionsHeaders(platDir);
     if (candidates.length === 0) continue;
+    // The Engine module's Definitions.h is the cumulative one — it defines
+    // every engine module's *_API macro plus the core UE_BUILD_* defines.
+    // Other modules' headers only carry a subset, so prefer 'Engine' parent.
+    const engineModule = candidates.find(
+      (c) => c.inDevelopment && c.bare && path.basename(path.dirname(c.path)) === 'Engine',
+    );
+    if (engineModule) return engineModule.path;
     // Prefer a bare Definitions.h inside a Development config dir.
     const devBare = candidates.find((c) => c.inDevelopment && c.bare);
     if (devBare) return devBare.path;

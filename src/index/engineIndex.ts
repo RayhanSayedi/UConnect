@@ -10,7 +10,6 @@ import {
   engineHeaderFiles,
   engineIncludeInfo,
   engineUhtDirs,
-  centralApiDefines,
   includeFlags,
   findEngineDefinitionsHeader,
 } from '../unreal/includePaths';
@@ -136,17 +135,15 @@ export function engineIndexFlags(
     ...includeInfo.dirs,
     ...engineUhtDirs(engine.rootPath, platformDir),
   ];
-  const apiDefines = centralApiDefines(
-    [path.join(engine.rootPath, 'Engine', 'Intermediate', 'Build')],
-    platformDir,
-  );
   const definitionsHeader = findEngineDefinitionsHeader(engine.rootPath, platformDir, projectDir);
 
   const flags: string[] = [];
   if (definitionsHeader) flags.push('-include', definitionsHeader);
   if (standard) flags.push(`-std=${standard}`);
   flags.push(...includeFlags(dirs));
-  flags.push(...apiDefines);
+  // engineIncludeInfo.apiDefines already covers engine AND plugin module
+  // Intermediate/Build trees — centralApiDefines would miss the plugins.
+  flags.push(...includeInfo.apiDefines);
   return { flags, definitionsHeader };
 }
 
