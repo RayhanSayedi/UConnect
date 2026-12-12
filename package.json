@@ -74,6 +74,7 @@
       { "command": "uconnect.stopEngineIndex", "title": "UConnect: Stop Engine Index", "category": "UConnect" },
       { "command": "uconnect.rebuildGameIndex", "title": "UConnect: Rebuild Game Index", "category": "UConnect" },
       { "command": "uconnect.rebuildDeclIndex", "title": "UConnect: Rebuild Declaration Index", "category": "UConnect" },
+      { "command": "uconnect.regenerateGeneratedHeaders", "title": "UConnect: Regenerate Generated Headers (UHT)", "category": "UConnect" },
       { "command": "uconnect.applyTypeFix", "title": "UConnect: Apply Type Fix", "category": "UConnect" }
     ],
     "configuration": {
@@ -192,6 +193,29 @@
           "enum": ["Development", "Debug", "DebugGame", "Test", "Shipping"],
           "default": "Development",
           "description": "UnrealBuildTool build configuration."
+        },
+        "uconnect.autoRefreshGeneratedHeaders": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically run UnrealHeaderTool (UHT-only, no compile) when editing lines above UCLASS()/GENERATED_BODY() shifts their line-number-keyed thunk identifiers, so .generated.h stays in sync and clangd errors clear without a full build."
+        },
+        "uconnect.uhtDebounceMs": {
+          "type": "number",
+          "default": 750,
+          "minimum": 0,
+          "description": "Debounce delay before analyzing an edited header for generated-code staleness."
+        },
+        "uconnect.uhtRestartDelayMs": {
+          "type": "number",
+          "default": 2500,
+          "minimum": 0,
+          "description": "Idle delay before restarting clangd after a successful UHT regeneration, so clangd is never bounced mid-keystroke. 0 restarts immediately."
+        },
+        "uconnect.uhtTimeoutMs": {
+          "type": "number",
+          "default": 600000,
+          "minimum": 1000,
+          "description": "Timeout for a single UnrealHeaderTool run."
         },
         "uconnect.logLevel": {
           "type": "string",

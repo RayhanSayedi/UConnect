@@ -21,6 +21,13 @@ export interface ViewState {
   requirements: RequirementCheck[];
   engineIndexBuilding: { done: number; total: number; paused?: boolean } | null;
   declIndexStats: { count: number } | null;
+  generatedHeaders: {
+    staleCount: number;
+    trackedCount: number;
+    uhtRunning: boolean;
+    lastRunAt: number | null;
+    lastRunOk: boolean | null;
+  } | null;
 }
 
 function item(label: string, opts: Partial<UcTreeItem> = {}): UcTreeItem {
@@ -181,6 +188,29 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
       iconPath: new vscode.ThemeIcon('refresh'),
     }));
     items.push(section('Game Index (project)', gameChildren));
+
+    // ── Generated headers (UHT staleness) ─────────────────────────
+    const gh = state.generatedHeaders;
+    const ghChildren: UcTreeItem[] = [];
+    if (gh && gh.trackedCount > 0) {
+      const label = gh.uhtRunning ? 'Refreshing…'
+        : gh.staleCount > 0 ? `${gh.staleCount} stale`
+        : 'Up to date';
+      ghChildren.push(item(label, {
+        description: gh.trackedCount === 1 ? '1 header tracked' : `${gh.trackedCount} headers tracked`,
+        iconPath: new vscode.ThemeIcon(gh.uhtRunning ? 'sync~spin' : gh.staleCount > 0 ? 'warning' : 'check'),
+        tooltip: gh.lastRunAt
+          ? `Last UHT run: ${new Date(gh.lastRunAt).toLocaleTimeString()} (${gh.lastRunOk ? 'ok' : 'failed'})`
+          : 'No UHT run yet',
+      }));
+    } else {
+      ghChildren.push(item('No headers analyzed yet', { iconPath: new vscode.ThemeIcon('circle-outline') }));
+    }
+    ghChildren.push(item('Regenerate Generated Headers (UHT)', {
+      command: { command: 'uconnect.regenerateGeneratedHeaders', title: 'UHT' },
+      iconPath: new vscode.ThemeIcon('tools'),
+    }));
+    items.push(section('Generated Headers', ghChildren));
 
     // ── Engine index (shared static .idx via --index-file) ────────
     const ei = snap?.engineIndex ?? null;

@@ -43,6 +43,7 @@ export interface CommandContext {
   setEngineIndexProgress: (p: { done: number; total: number; paused?: boolean } | null) => void;
   getEngineIndexProgress?: () => { done: number; total: number; paused?: boolean } | null;
   rebuildDeclIndex: () => Promise<void>;
+  regenerateGeneratedHeaders: () => Promise<{ ran: boolean; detail: string }>;
 }
 
 export interface BuildHistoryEntry {
@@ -308,6 +309,16 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   disposables.push(vscode.commands.registerCommand('uconnect.rebuildDeclIndex', async () => {
     await ctx.rebuildDeclIndex();
     vscode.window.showInformationMessage('UConnect: declaration index rebuilt.');
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.regenerateGeneratedHeaders', async () => {
+    const result = await ctx.regenerateGeneratedHeaders();
+    if (!result.ran) {
+      vscode.window.showWarningMessage(`UConnect: UHT did not run — ${result.detail}`);
+      return;
+    }
+    vscode.window.showInformationMessage(`UConnect: ${result.detail}. clangd will refresh once you are idle.`);
+    await ctx.refresh();
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.installClangdIndexer', async () => {

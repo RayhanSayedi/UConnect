@@ -17,6 +17,7 @@ import { registerCommands } from './ui/commands';
 import { UConnectCodeActionProvider } from './ui/codeActions';
 import { UConnectCodeLensProvider } from './ui/codeLens';
 import { DeclarationIndex } from './unreal/declarationIndex';
+import { UhtService } from './unreal/uhtRunner';
 import { UConnectCompletionProvider } from './ui/completion';
 import { applyTypeCompletion } from './ui/autoInclude';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
@@ -93,6 +94,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let genHeaderBuildTimer: NodeJS.Timeout | null = null;
   let lastGenHeaderSig: string | null = null;
   let dbRefreshRestartTimer: NodeJS.Timeout | null = null;
+  let lastEditAt = 0;
 
   const getState = (): ViewState => ({
     snapshot,
@@ -105,6 +107,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     requirements,
     engineIndexBuilding: engineIndexProgress,
     declIndexStats,
+    generatedHeaders: uhtService.status(),
   });
 
   const providers: UConnectTreeProvider[] = [];
@@ -115,6 +118,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 
   const refreshAll = () => providers.forEach((p) => p.refresh());
+
+  // UHT staleness service: watches project Source headers for reflection-thunk
+  // line drift, runs UHT-only regeneration, and idle-gates the clangd restart.
+  const uhtService = new UhtService({
+    getSnapshot: () => snapshot,
+    getConfig: () => getConfig(),
+    isUbtBuilding: () => ubtRunner.isBuilding || isBuilding,
+    idleMs: () => (lastEditAt === 0 ? Number.MAX_SAFE_INTEGER : Date.now() - lastEditAt),
+    restartClangd: async () => {
+      const snap = snapshot;
+      if (!snap?.clangd) return;
+      await clangdManager.restart({
+        clangd: snap.clangd,
+        config: getConfig(),
+        compDb: snap.compDb,
+        engine: snap.engine,
+      });
+    },
+    buildOutput: (text) => ubtRunner.channel.append(text),
+    logLine: (text) => clangdManager.logLine(text),
+    onChange: () => {
+      refreshAll();
+      statusBar.update(getState());
+    },
+    platform: getPlatform(),
+    readText: (p) => {
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === p);
+      return doc ? doc.getText() : null;
+    },
+  });
+  context.subscriptions.push({ dispose: () => uhtService.dispose() });
 
   let refreshInFlight: Promise<void> | null = null;
   const refresh = async (): Promise<void> => {
@@ -362,6 +396,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
       }
     }),
+    // UHT staleness: watch project Source headers for reflection-thunk drift.
+    // Buffer-based (works with autosave); analysis is debounced inside UhtService.
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      lastEditAt = Date.now();
+      const doc = e.document;
+      if (doc.uri.scheme !== 'file') return;
+      if (!isWatchedUeHeader(doc.uri.fsPath, snapshot?.project?.projectDir ?? null)) return;
+      uhtService.onHeaderChanged(doc.uri.fsPath);
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.uri.scheme !== 'file') return;
+      if (!isWatchedUeHeader(doc.uri.fsPath, snapshot?.project?.projectDir ?? null)) return;
+      uhtService.onHeaderChanged(doc.uri.fsPath);
+    }),
   );
 
   // UE-aware quick fixes for clangd diagnostics (forward declare, module dep,
@@ -429,7 +477,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ubtRunner,
     buildOutput: ubtRunner.channel,
     setLastBuildResult: (s) => { lastBuildResult = s; refreshAll(); statusBar.update(getState()); },
-    setIsBuilding: (b) => { isBuilding = b; refreshAll(); statusBar.update(getState()); },
+    setIsBuilding: (b) => {
+      isBuilding = b;
+      // A finished build may have regenerated .generated.h files — re-check
+      // tracked headers so stale statuses clear (or trigger UHT if not).
+      if (!b) uhtService.reanalyzeAll();
+      refreshAll();
+      statusBar.update(getState());
+    },
     buildDiagnostics,
     addBuildHistory: (entry) => {
       buildHistory.unshift(entry);
@@ -455,6 +510,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       refreshAll();
       statusBar.update(getState());
     },
+    regenerateGeneratedHeaders: () => uhtService.runNow(),
   });
   context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });
 
@@ -496,4 +552,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 export async function deactivate(): Promise<void> {
   // LanguageClient and children are stopped via context.subscriptions disposal
   // and process cleanup handled by VS Code; nothing else needed here.
+}
+
+/**
+ * True for project Source headers worth UHT-staleness tracking:
+ * headers under <projectDir>/Source (any depth), excluding generated fragments.
+ * Plugin/engine headers are out of scope (their .generated.h lives outside
+ * the project's Intermediate/Build tree that we scan).
+ */
+function isWatchedUeHeader(filePath: string, projectDir: string | null): boolean {
+  if (!projectDir) return false;
+  if (!/\.(h|hpp)$/i.test(filePath) || filePath.endsWith('.generated.h')) return false;
+  const rel = path.relative(projectDir, filePath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  return rel === 'Source' || rel.startsWith(`Source${path.sep}`);
 }

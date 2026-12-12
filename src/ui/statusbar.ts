@@ -35,7 +35,9 @@ export class UConnectStatusBar {
     } else if (state.index?.indexing) {
       this.item.text = `$(sync~spin) UConnect indexing (${state.index.fileCount})`;
     } else if (state.clangdState === 'running') {
-      this.item.text = '$(check) UConnect';
+      this.item.text = state.generatedHeaders && state.generatedHeaders.staleCount > 0
+        ? `$(warning) UConnect (${state.generatedHeaders.staleCount} stale gen)`
+        : '$(check) UConnect';
     } else if (state.clangdState === 'error') {
       this.item.text = '$(error) UConnect';
     } else if (errors > 0) {
@@ -58,6 +60,10 @@ export class UConnectStatusBar {
     if (ei) {
       const sizeMb = ei.sizeBytes > 0 ? ` (${(ei.sizeBytes / 1024 / 1024).toFixed(0)} MB)` : '';
       lines.push(`Engine index: ${ei.state}${sizeMb}`);
+    }
+    const gh = state.generatedHeaders;
+    if (gh && gh.trackedCount > 0) {
+      lines.push(`Generated headers: ${gh.staleCount} stale / ${gh.trackedCount} tracked${gh.uhtRunning ? ' (UHT running)' : ''}`);
     }
     const missingReqs = state.requirements.filter((r) => r.status === 'missing' || r.status === 'warn');
     if (missingReqs.length > 0) {

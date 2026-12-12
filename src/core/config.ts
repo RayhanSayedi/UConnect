@@ -22,6 +22,10 @@ export interface UConnectConfig {
   clangdStandard: string;
   clangdExtraFlags: string[];
   buildConfiguration: string;
+  autoRefreshGeneratedHeaders: boolean;
+  uhtDebounceMs: number;
+  uhtRestartDelayMs: number;
+  uhtTimeoutMs: number;
   logLevel: LogLevel;
 }
 
@@ -55,6 +59,10 @@ export function getConfig(): UConnectConfig {
     clangdStandard: read<string>('clangdStandard', 'c++20'),
     clangdExtraFlags: read<string[]>('clangdExtraFlags', []),
     buildConfiguration: read<string>('buildConfiguration', 'Development'),
+    autoRefreshGeneratedHeaders: read<boolean>('autoRefreshGeneratedHeaders', true),
+    uhtDebounceMs: Math.max(0, read<number>('uhtDebounceMs', 750)),
+    uhtRestartDelayMs: Math.max(0, read<number>('uhtRestartDelayMs', 2500)),
+    uhtTimeoutMs: Math.max(1000, read<number>('uhtTimeoutMs', 600000)),
     logLevel: read<LogLevel>('logLevel', 'info'),
   };
 }
