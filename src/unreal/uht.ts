@@ -80,8 +80,9 @@ const FID_DEFINE_RE = /^[ \t]*#[ \t]*define[ \t]+(FID_\S+)/gm;
 /**
  * Replace comments and string/char literals with spaces (preserving length
  * and newlines) so macro scanning can't match inside them.
+ * Exported for the overlay scanner which works line-wise.
  */
-function maskNonCode(text: string): string {
+export function maskNonCode(text: string): string {
   const out = text.split('');
   let i = 0;
   const n = text.length;

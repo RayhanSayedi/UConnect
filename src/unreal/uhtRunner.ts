@@ -12,6 +12,13 @@ import {
   findGeneratedHeaders,
   StalenessVerdict,
 } from './uht';
+import {
+  buildOverlayEntries,
+  readTextFile,
+  uhtOverlayYamlPath,
+  writeOverlayFiles,
+} from './uhtOverlay';
+import * as crypto from 'crypto';
 
 const log = new Logger('uht');
 
@@ -131,6 +138,8 @@ export interface UhtServiceStatus {
   uhtRunning: boolean;
   lastRunAt: number | null;
   lastRunOk: boolean | null;
+  /** True when the VFS thunk-bridge overlay currently covers stale headers. */
+  overlayActive: boolean;
 }
 
 export interface UhtServiceDeps {
@@ -154,6 +163,14 @@ export interface UhtServiceDeps {
    * disk so analysis reflects what clangd actually parses. Falls back to fs.
    */
   readText?: (filePath: string) => string | null;
+  /**
+   * Notify clangd that files changed on disk (workspace/didChangeWatchedFiles)
+   * so it reparses TUs whose .generated.h virtual content was updated.
+   */
+  nudgeClangd?: (paths: string[]) => void;
+  /** Request a full environment refresh (e.g. first overlay creation so the
+   *  -ivfsoverlay flag gets injected into the managed compile DB). */
+  requestEnvRefresh?: () => void;
 }
 
 const ANALYZE_DEBOUNCE_MS = 750;
@@ -179,6 +196,11 @@ export class UhtService {
   /** Signature of the stale set the last auto-UHT run targeted — prevents
    *  infinite UHT respawns when regeneration can't fix the drift. */
   private lastAutoSig: string | null = null;
+  /** Latest analyzed text per header — feeds the VFS overlay. */
+  private readonly lastTexts = new Map<string, string>();
+  private overlayActive = false;
+  private overlayExisted = false;
+  private lastOverlaySig: string | null = null;
 
   constructor(deps: UhtServiceDeps) {
     this.deps = deps;
@@ -205,9 +227,12 @@ export class UhtService {
     const headerText = this.deps.readText?.(headerPath) ?? readHeaderText(headerPath);
     if (headerText === null) {
       this.statuses.delete(headerPath);
+      this.lastTexts.delete(headerPath);
       this.deps.onChange();
+      this.rebuildOverlay();
       return;
     }
+    this.lastTexts.set(headerPath, headerText);
     const candidates = findGeneratedHeaders(headerPath, project.projectDir, platformDir);
     const result = analyzeHeader(headerText, candidates);
     const prev = this.statuses.get(headerPath);
@@ -222,6 +247,7 @@ export class UhtService {
       log.debug(`${path.basename(headerPath)}: ${status.verdict} (${status.staleCount} stale sites)`);
       this.deps.onChange();
     }
+    this.rebuildOverlay();
     this.maybeRunUht();
   }
 
@@ -241,6 +267,7 @@ export class UhtService {
       uhtRunning: this.uhtRunning,
       lastRunAt: this.lastRunAt,
       lastRunOk: this.lastRunOk,
+      overlayActive: this.overlayActive,
     };
   }
 
@@ -445,6 +472,70 @@ export class UhtService {
     } catch (e) {
       this.deps.logLine(`UConnect: clangd restart after UHT failed — ${e instanceof Error ? e.message : e}`);
     }
+  }
+
+  /**
+   * Rebuild the clangd VFS overlay (Phase 2 thunk bridge) from currently
+   * stale headers. Only 'stale' verdicts qualify — 'missing' has no
+   * generated.h to alias and 'unverifiable' can't be matched safely.
+   * Signature-guarded so identical inputs don't rewrite files.
+   */
+  private rebuildOverlay(): void {
+    const config = this.deps.getConfig();
+    const snap = this.deps.getSnapshot();
+    const projectDir = snap?.project?.projectDir ?? null;
+    if (!projectDir) return;
+    const enabled = config.generatedHeaderOverlay;
+
+    // Collect stale headers with their latest texts.
+    const texts = new Map<string, string>();
+    if (enabled) {
+      for (const s of this.statuses.values()) {
+        if (s.verdict !== 'stale') continue;
+        const text = this.lastTexts.get(s.path);
+        if (text !== undefined) texts.set(s.path, text);
+      }
+    }
+
+    const platformDir = platformDirName(this.deps.platform);
+    const { entries, skipped } = buildOverlayEntries(
+      projectDir,
+      texts,
+      (headerPath) => {
+        const c = findGeneratedHeaders(headerPath, projectDir, platformDir);
+        return c.map((m) => ({ path: m.path, fileId: m.fileId }));
+      },
+      (p) => readTextFile(p),
+    );
+
+    // Signature: content hash of all virtual copies + covered paths.
+    const sig = crypto.createHash('sha1')
+      .update(entries.map((e) => `${e.realPath}\0${e.virtualContent}`).join('\0'))
+      .digest('hex');
+    const wasActive = this.overlayActive;
+    const yamlPath = uhtOverlayYamlPath(projectDir);
+    const existedBefore = this.overlayExisted || fs.existsSync(yamlPath);
+    if (sig === this.lastOverlaySig) {
+      // Content unchanged — but overlayActive may need updating if the
+      // enabled flag flipped with identical (empty) content.
+      this.overlayActive = entries.length > 0;
+      return;
+    }
+    this.lastOverlaySig = sig;
+
+    writeOverlayFiles(projectDir, entries);
+    this.overlayExisted = true;
+    this.overlayActive = entries.length > 0;
+    if (entries.length > 0) {
+      log.debug(`UHT overlay: ${entries.length} generated headers bridged, ${skipped.length} skipped`);
+      // First creation -> the managed compile DB needs the -ivfsoverlay flag.
+      if (!existedBefore) this.deps.requestEnvRefresh?.();
+      // Nudge clangd so it reparses TUs whose virtual .generated.h changed.
+      this.deps.nudgeClangd?.(entries.map((e) => e.realPath));
+    } else if (wasActive) {
+      log.debug('UHT overlay: no stale headers left — overlay emptied');
+    }
+    if (this.overlayActive !== wasActive) this.deps.onChange();
   }
 
   dispose(): void {

@@ -11,6 +11,7 @@ import { discoverBuildTargets } from '../unreal/targets';
 import { detectClangd } from '../clangd/discovery';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
 import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags } from '../unreal/includePaths';
+import { uhtOverlayYamlPath } from '../unreal/uhtOverlay';
 import { syncManagedDb } from '../compdb/managed';
 import { detectEngineIndex } from '../index/engineIndex';
 import { isCompileDbStale } from '../compdb/staleness';
@@ -216,6 +217,12 @@ export async function buildEnvSnapshot(
     const sourceDb = candidates.find((c) => !c.managed) ?? null;
     if (sourceDb) {
       const flags = managedDbFlags(config);
+      // VFS thunk bridge: when enabled and the overlay file exists, clangd
+      // reads virtual .generated.h copies that alias line-shifted FID_* thunks.
+      if (config.generatedHeaderOverlay && project) {
+        const yaml = uhtOverlayYamlPath(project.projectDir);
+        if (fs.existsSync(yaml)) flags.push(`-ivfsoverlay=${yaml}`);
+      }
       if (config.clangdEngineIncludes && engine) {
         // Rider-like visibility: resolve headers from engine modules/plugins
         // even when they aren't declared dependencies of the project module.

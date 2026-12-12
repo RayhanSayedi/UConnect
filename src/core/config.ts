@@ -23,6 +23,7 @@ export interface UConnectConfig {
   clangdExtraFlags: string[];
   buildConfiguration: string;
   autoRefreshGeneratedHeaders: boolean;
+  generatedHeaderOverlay: boolean;
   uhtDebounceMs: number;
   uhtRestartDelayMs: number;
   uhtTimeoutMs: number;
@@ -60,6 +61,7 @@ export function getConfig(): UConnectConfig {
     clangdExtraFlags: read<string[]>('clangdExtraFlags', []),
     buildConfiguration: read<string>('buildConfiguration', 'Development'),
     autoRefreshGeneratedHeaders: read<boolean>('autoRefreshGeneratedHeaders', true),
+    generatedHeaderOverlay: read<boolean>('generatedHeaderOverlay', false),
     uhtDebounceMs: Math.max(0, read<number>('uhtDebounceMs', 750)),
     uhtRestartDelayMs: Math.max(0, read<number>('uhtRestartDelayMs', 2500)),
     uhtTimeoutMs: Math.max(1000, read<number>('uhtTimeoutMs', 600000)),

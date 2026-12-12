@@ -147,6 +147,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === p);
       return doc ? doc.getText() : null;
     },
+    nudgeClangd: (paths) => {
+      const client = clangdManager.getState().client;
+      if (!client) return;
+      void Promise.resolve(client.sendNotification('workspace/didChangeWatchedFiles', {
+        changes: paths.map((p) => ({ uri: vscode.Uri.file(p).toString(), type: 2 })),
+      })).catch(() => { /* clangd may not watch these — harmless */ });
+    },
+    requestEnvRefresh: () => void refresh(),
   });
   context.subscriptions.push({ dispose: () => uhtService.dispose() });
 
