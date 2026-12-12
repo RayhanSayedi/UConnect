@@ -82,4 +82,6 @@ export interface EnvSnapshot {
   issues: EnvIssue[];
   /** Wall-clock ms spent computing the snapshot. */
   elapsedMs: number;
+  /** True when the managed compile DB was rewritten during this snapshot. */
+  compDbRefreshed?: boolean;
 }

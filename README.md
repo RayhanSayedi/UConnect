@@ -17,6 +17,17 @@ intelligence. Phase 1 target: fast, reliable Unreal C++ development on Linux.
   (`-std=c++20` by default). User files are never modified.
 - **UBT builds** — Editor/Game target discovery from `*.Target.cs`, streamed
   build output, cancellation, Problems-panel diagnostics, build history.
+- **Rider-style UE intelligence** —
+  - Type-name completion across the whole engine (~70k symbols, built in
+    seconds from a lightweight header scan, persisted to disk).
+  - Engine-wide include visibility: all engine `Public`/`Classes` dirs and
+    module `*_API` defines are injected into the managed compile DB.
+  - Quick fixes on unknown types: forward declare, add the owning module to
+    `.Build.cs`, enable the owning plugin in `.uproject`, open the header —
+    also surfaced as inline CodeLens links.
+  - Missing `.generated.h` detection with auto-build so UHT output appears.
+  - Optional full engine background index (`clangdEngineIndex`) for
+    engine-wide Find References — heavy first-time cost, persistent after.
 - **Status dashboard** — Activity Bar sidebar (Overview / Engine / Toolchain /
   Build / Logs), status-bar indicator with live clangd indexing status.
 
@@ -67,6 +78,11 @@ Key ones:
 | `clangdTidy` | `false` | clang-tidy diagnostics |
 | `clangdStandard` | `"c++20"` | Standard injected into managed compile DB |
 | `clangdExtraFlags` | `[]` | Extra flags appended to every DB entry |
+| `clangdEngineIncludes` | `true` | Engine-wide `-I` dirs + `*_API` defines |
+| `clangdEngineIndex` | `false` | Index all engine headers as clangd TUs (slow first pass, enables engine-wide references) |
+| `clangdIndexWorkers` | `1` | clangd background-index worker threads |
+| `ueQuickFixes` | `true` | Forward-declare / module / plugin quick fixes |
+| `autoBuildOnMissingGeneratedHeader` | `true` | Auto-build when `.generated.h` is missing |
 | `autoGenerateCompilationDatabase` | `true` | Auto-generate DB when missing |
 | `buildConfiguration` | `"Development"` | UBT configuration |
 | `logLevel` | `"info"` | UConnect log verbosity |

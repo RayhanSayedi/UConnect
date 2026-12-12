@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { Logger } from './core/logger';
 import { getConfig, onConfigChanged } from './core/config';
 import { buildEnvSnapshot, getWorkspaceContext } from './core/environment';
@@ -14,6 +15,8 @@ import { registerCommands } from './ui/commands';
 import { UConnectCodeActionProvider } from './ui/codeActions';
 import { UConnectCodeLensProvider } from './ui/codeLens';
 import { EngineSymbolSearch } from './unreal/symbolSearch';
+import { DeclarationIndex } from './unreal/declarationIndex';
+import { UConnectCompletionProvider } from './ui/completion';
 
 let outputChannel: vscode.OutputChannel;
 let logger: Logger;
@@ -67,12 +70,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let snapshot: EnvSnapshot | null = null;
   let symbolSearch = new EngineSymbolSearch(null);
   let indexedEngineRoot: string | null = null;
+  let indexedProjectDir: string | null = null;
+  let declIndex = new DeclarationIndex(null, null, null);
   let lastBuildResult: string | null = null;
   let isBuilding = false;
   const buildHistory: BuildHistoryEntry[] = [];
   const notifiedMissingGen = new Set<string>();
   let genHeaderBuildTimer: NodeJS.Timeout | null = null;
   let lastGenHeaderSig: string | null = null;
+  let dbRefreshRestartTimer: NodeJS.Timeout | null = null;
 
   const getState = (): ViewState => ({
     snapshot,
@@ -100,11 +106,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       try {
         snapshot = await buildEnvSnapshot(getConfig(), context, getWorkspaceContext());
         indexMonitor.setCompileCommandsDir(snapshot?.compDb?.directory ?? null);
+        // The managed compile DB was rewritten (flags or index entries changed).
+        // clangd does not reliably hot-reload large CDB changes, so restart it —
+        // debounced to coalesce rapid successive refreshes.
+        if (snapshot?.compDbRefreshed && snapshot.clangd) {
+          if (dbRefreshRestartTimer) clearTimeout(dbRefreshRestartTimer);
+          dbRefreshRestartTimer = setTimeout(() => {
+            dbRefreshRestartTimer = null;
+            const snap = snapshot;
+            if (!snap?.clangd) return;
+            logger.info('Managed compile DB changed — restarting clangd');
+            clangdManager.restart({
+              clangd: snap.clangd,
+              config: getConfig(),
+              compDb: snap.compDb,
+              engine: snap.engine,
+            }).catch((e) => logger.warn('clangd restart after compile DB refresh failed', e));
+          }, 3000);
+        }
         const engineRoot = snapshot?.engine?.rootPath ?? null;
-        if (engineRoot !== indexedEngineRoot) {
+        const projectDir = snapshot?.project?.projectDir ?? null;
+        if (engineRoot !== indexedEngineRoot || projectDir !== indexedProjectDir) {
           indexedEngineRoot = engineRoot;
+          indexedProjectDir = projectDir;
           symbolSearch = new EngineSymbolSearch(engineRoot);
           symbolSearch.warm();
+          declIndex = new DeclarationIndex(
+            engineRoot,
+            projectDir,
+            path.join(context.globalStorageUri.fsPath, 'type_index.json'),
+          );
+          declIndex.warm();
         }
       } catch (e) {
         logger.error('Environment refresh failed', e);
@@ -219,6 +251,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
     logger.info('UE quick-fix code action provider registered');
   }
+
+  // Rider-style type-name completion from the lightweight declaration index
+  // (engine + project headers). Supplements clangd's semantic completions.
+  context.subscriptions.push(
+    vscode.languages.registerCompletionItemProvider(
+      [{ language: 'cpp' }, { language: 'c' }, { language: 'cuda' }, { language: 'objective-c' }, { language: 'objective-cpp' }],
+      new UConnectCompletionProvider(() => declIndex),
+    ),
+  );
+  logger.info('UE type completion provider registered');
 
   // Inline "UConnect: fix <Type>" lenses — guaranteed-visible quick fixes.
   context.subscriptions.push(

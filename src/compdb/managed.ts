@@ -22,18 +22,47 @@ function flagsSidecarPath(projectDir: string): string {
   return path.join(projectDir, MANAGED_DIR, 'compile_commands.flags.json');
 }
 
-function readSidecarFlags(projectDir: string): string[] | null {
+interface FlagsSidecar {
+  flags: string[];
+  /** Hash over extra-entry file paths so toggling engine index regenerates the DB. */
+  extraHash: string;
+}
+
+function extraEntriesHash(entries: CompileCommandEntry[]): string {
+  // FNV-1a over file paths — cheap and deterministic for the same engine scan.
+  let h = 0x811c9dc5;
+  const files = entries.map((e) => e.file ?? '').sort();
+  for (const f of files) {
+    for (let i = 0; i < f.length; i++) {
+      h ^= f.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= 0xff;
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function readSidecar(projectDir: string): FlagsSidecar | null {
   try {
     const parsed = JSON.parse(fs.readFileSync(flagsSidecarPath(projectDir), 'utf8')) as unknown;
-    return Array.isArray(parsed) ? (parsed as string[]) : null;
+    if (parsed && typeof parsed === 'object' && Array.isArray((parsed as FlagsSidecar).flags)) {
+      return parsed as FlagsSidecar;
+    }
+    // Legacy sidecar was a bare flags array.
+    if (Array.isArray(parsed)) {
+      return { flags: parsed as string[], extraHash: '' };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function writeSidecarFlags(projectDir: string, flags: string[]): void {
+function writeSidecar(projectDir: string, flags: string[], extraEntries: CompileCommandEntry[]): void {
   try {
-    fs.writeFileSync(flagsSidecarPath(projectDir), JSON.stringify(flags));
+    const sidecar: FlagsSidecar = { flags, extraHash: extraEntriesHash(extraEntries) };
+    fs.writeFileSync(flagsSidecarPath(projectDir), JSON.stringify(sidecar));
   } catch (e) {
     log.warn('Failed to write compile DB flags sidecar', e);
   }
@@ -73,7 +102,7 @@ export function materializeManagedDb(
   const tmp = `${dest}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(entries, null, '\t'));
   fs.renameSync(tmp, dest);
-  writeSidecarFlags(projectDir, extraFlags);
+  writeSidecar(projectDir, extraFlags, extraEntries);
 
   const count = entries.filter((e) => typeof e.file === 'string' && e.file.length > 0).length;
   log.info(`Materialized managed compile DB: ${dest} (${count} entries, +${extraFlags.length} flags)`);
@@ -91,11 +120,13 @@ export function syncManagedDb(
   extraEntries: CompileCommandEntry[] = [],
 ): { path: string; entryCount: number; refreshed: boolean } | null {
   const dest = managedDbPath(projectDir);
-  const flagsChanged = JSON.stringify(readSidecarFlags(projectDir)) !== JSON.stringify(extraFlags);
+  const sidecar = readSidecar(projectDir);
+  const flagsChanged = JSON.stringify(sidecar?.flags ?? null) !== JSON.stringify(extraFlags);
+  const extrasChanged = (sidecar?.extraHash ?? '') !== extraEntriesHash(extraEntries);
   try {
     const srcMtime = fs.statSync(sourceDbPath).mtimeMs;
     const destMtime = fs.statSync(dest).mtimeMs;
-    if (destMtime >= srcMtime && !flagsChanged) {
+    if (destMtime >= srcMtime && !flagsChanged && !extrasChanged) {
       // Managed copy is current — count entries cheaply.
       const entries = JSON.parse(fs.readFileSync(dest, 'utf8')) as unknown[];
       return { path: dest, entryCount: Array.isArray(entries) ? entries.length : 0, refreshed: false };

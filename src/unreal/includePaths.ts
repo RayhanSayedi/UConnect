@@ -216,8 +216,10 @@ export function engineHeaderFiles(engineRoot: string, platformDir: string): stri
 
   for (const dir of info.dirs) {
     // Skip UHT dirs (they live under */Inc/*/UHT) — generated fragments,
-    // not real translation units.
+    // not real translation units. Skip ThirdParty too — Rider excludes it
+    // by default and it accounts for a large share of engine headers.
     if (/[\\/]Inc[\\/]/.test(dir) || dir.endsWith(`${path.sep}UHT`)) continue;
+    if (dir.split(path.sep).includes('ThirdParty')) continue;
     walk(dir);
   }
 

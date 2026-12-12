@@ -207,6 +207,7 @@ export async function buildEnvSnapshot(
 
   // Compilation database
   let compDb = null;
+  let compDbRefreshed = false;
   let rspDir: string | null = null;
   if (project) {
     // Keep the UConnect-managed normalized DB in sync with the best UBT source.
@@ -242,7 +243,8 @@ export async function buildEnvSnapshot(
         }
       }
       const synced = syncManagedDb(project.projectDir, sourceDb.path, flags, extraEntries);
-      if (synced?.refreshed) {
+      compDbRefreshed = synced?.refreshed ?? false;
+      if (compDbRefreshed) {
         log.info(`Refreshed managed compile DB (${flags.join(' ') || 'no extra flags'})`);
       }
     }
@@ -311,6 +313,7 @@ export async function buildEnvSnapshot(
     buildTargets,
     issues,
     elapsedMs,
+    compDbRefreshed,
   };
 }
 
