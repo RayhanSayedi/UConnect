@@ -199,11 +199,6 @@
           "default": true,
           "description": "Automatically run UnrealHeaderTool (UHT-only, no compile) when editing lines above UCLASS()/GENERATED_BODY() shifts their line-number-keyed thunk identifiers, so .generated.h stays in sync and clangd errors clear without a full build."
         },
-        "uconnect.generatedHeaderOverlay": {
-          "type": "boolean",
-          "default": false,
-          "description": "Experimental: bridge line-shifted UCLASS()/GENERATED_BODY() thunk identifiers via a clangd VFS overlay (-ivfsoverlay), so intellisense keeps working instantly while typing without waiting for UHT. Falls back to UHT regeneration for structural changes."
-        },
         "uconnect.uhtDebounceMs": {
           "type": "number",
           "default": 750,

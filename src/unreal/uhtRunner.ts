@@ -12,13 +12,6 @@ import {
   findGeneratedHeaders,
   StalenessVerdict,
 } from './uht';
-import {
-  buildOverlayEntries,
-  readTextFile,
-  uhtOverlayYamlPath,
-  writeOverlayFiles,
-} from './uhtOverlay';
-import * as crypto from 'crypto';
 
 const log = new Logger('uht');
 
@@ -138,11 +131,7 @@ export interface UhtServiceStatus {
   uhtRunning: boolean;
   lastRunAt: number | null;
   lastRunOk: boolean | null;
-  /** True when the VFS thunk-bridge overlay currently covers stale headers. */
-  overlayActive: boolean;
-}
-
-export interface UhtServiceDeps {
+}export interface UhtServiceDeps {
   getSnapshot: () => EnvSnapshot | null;
   getConfig: () => UConnectConfig;
   /** True while a full UBT build is running (UHT must not race it). */
@@ -163,20 +152,6 @@ export interface UhtServiceDeps {
    * disk so analysis reflects what clangd actually parses. Falls back to fs.
    */
   readText?: (filePath: string) => string | null;
-  /**
-   * Notify clangd that files changed on disk (workspace/didChangeWatchedFiles)
-   * so it reparses TUs whose .generated.h virtual content was updated.
-   */
-  nudgeClangd?: (paths: string[]) => void;
-  /** Request a full environment refresh (e.g. first overlay creation so the
-   *  -ivfsoverlay flag gets injected into the managed compile DB). */
-  requestEnvRefresh?: () => void;
-  /**
-   * True when the header's open document still shows thunk-related clangd
-   * diagnostics after an overlay nudge — used to escalate to a clangd
-   * restart when didChangeWatchedFiles doesn't trigger a reparse.
-   */
-  hasThunkDiagnostics?: (headerPath: string) => boolean;
 }
 
 const ANALYZE_DEBOUNCE_MS = 750;
@@ -202,18 +177,6 @@ export class UhtService {
   /** Signature of the stale set the last auto-UHT run targeted — prevents
    *  infinite UHT respawns when regeneration can't fix the drift. */
   private lastAutoSig: string | null = null;
-  /** Latest analyzed text per header — feeds the VFS overlay. */
-  private readonly lastTexts = new Map<string, string>();
-  private overlayActive = false;
-  private overlayExisted = false;
-  private lastOverlaySig: string | null = null;
-  private overlayCheckTimer: NodeJS.Timeout | null = null;
-  /** Real paths covered by the last overlay write — nudged when overlay empties. */
-  private overlayPaths: string[] = [];
-  /** Last clangd restart timestamp — cooldown for overlay-check escalation. */
-  private lastRestartAt = 0;
-  /** Minimum gap between overlay-escalation restarts. */
-  private static readonly ESCALATION_COOLDOWN_MS = 10_000;
 
   constructor(deps: UhtServiceDeps) {
     this.deps = deps;
@@ -240,12 +203,9 @@ export class UhtService {
     const headerText = this.deps.readText?.(headerPath) ?? readHeaderText(headerPath);
     if (headerText === null) {
       this.statuses.delete(headerPath);
-      this.lastTexts.delete(headerPath);
       this.deps.onChange();
-      this.rebuildOverlay();
       return;
     }
-    this.lastTexts.set(headerPath, headerText);
     const candidates = findGeneratedHeaders(headerPath, project.projectDir, platformDir);
     const result = analyzeHeader(headerText, candidates);
     const prev = this.statuses.get(headerPath);
@@ -260,7 +220,6 @@ export class UhtService {
       log.debug(`${path.basename(headerPath)}: ${status.verdict} (${status.staleCount} stale sites)`);
       this.deps.onChange();
     }
-    this.rebuildOverlay();
     this.maybeRunUht();
   }
 
@@ -280,7 +239,6 @@ export class UhtService {
       uhtRunning: this.uhtRunning,
       lastRunAt: this.lastRunAt,
       lastRunOk: this.lastRunOk,
-      overlayActive: this.overlayActive,
     };
   }
 
@@ -385,7 +343,6 @@ export class UhtService {
     this.deps.onChange();
     this.deps.logLine(`UConnect: refreshing generated headers via UHT (${targets.map((t) => t.name).join(', ')})…`);
     const config = this.deps.getConfig();
-    let succeeded = false;
     try {
       const result = await runUnrealHeaderTool({
         engine: snap.engine,
@@ -398,8 +355,11 @@ export class UhtService {
       });
       this.lastRunAt = Date.now();
       this.lastRunOk = result.success;
-      succeeded = result.success;
-      if (!result.success) {
+      if (result.success) {
+        this.deps.logLine('UConnect: UHT finished — will restart clangd once you are idle.');
+        this.restartPending = true;
+        this.scheduleClangdRestart();
+      } else {
         this.deps.logLine(`UConnect: UHT failed (exit ${result.exitCode}) — see "UConnect Build" output.`);
       }
       return result;
@@ -411,43 +371,14 @@ export class UhtService {
     } finally {
       this.uhtRunning = false;
       this.deps.onChange();
-      // Re-analyze so statuses reflect regenerated files, then decide
-      // whether clangd actually still needs a restart.
+      // Re-analyze so statuses reflect regenerated files, then honor any
+      // coalesced rerun request.
       this.reanalyzeAll();
-      if (succeeded) {
-        this.deps.logLine('UConnect: UHT finished.');
-        this.maybeRestartAfterUht();
-      }
       if (this.rerunRequested) {
         this.rerunRequested = false;
         this.maybeRunUht();
       }
     }
-  }
-
-  /**
-   * After a successful UHT run, restart clangd only if it's actually still
-   * showing thunk errors. When the VFS overlay is active and clangd already
-   * parses clean (nudge worked or an escalation restart already happened),
-   * the restart would be pure churn — skip it.
-   */
-  private maybeRestartAfterUht(): void {
-    const overlayOn = this.deps.getConfig().generatedHeaderOverlay;
-    if (overlayOn && this.staleHeaders().length === 0 && !this.thunkDiagnosticsPresent()) {
-      log.debug('UHT done and clangd already clean — skipping restart');
-      return;
-    }
-    this.restartPending = true;
-    this.scheduleClangdRestart();
-  }
-
-  /** True when any analyzed header's open document still shows thunk errors. */
-  private thunkDiagnosticsPresent(): boolean {
-    if (!this.deps.hasThunkDiagnostics) return false;
-    for (const p of this.statuses.keys()) {
-      if (this.deps.hasThunkDiagnostics(p)) return true;
-    }
-    return false;
   }
 
   /** Manual trigger (command palette / tree item): force a UHT run now. */
@@ -524,7 +455,6 @@ export class UhtService {
     this.restartPending = false;
     const snap = this.deps.getSnapshot();
     if (!snap?.clangd) return;
-    this.lastRestartAt = Date.now();
     this.deps.logLine('UConnect: restarting clangd to pick up regenerated headers…');
     try {
       await this.deps.restartClangd();
@@ -534,109 +464,10 @@ export class UhtService {
     }
   }
 
-  /**
-   * Rebuild the clangd VFS overlay (Phase 2 thunk bridge) from currently
-   * stale headers. Only 'stale' verdicts qualify — 'missing' has no
-   * generated.h to alias and 'unverifiable' can't be matched safely.
-   * Signature-guarded so identical inputs don't rewrite files.
-   */
-  private rebuildOverlay(): void {
-    const config = this.deps.getConfig();
-    const snap = this.deps.getSnapshot();
-    const projectDir = snap?.project?.projectDir ?? null;
-    if (!projectDir) return;
-    const enabled = config.generatedHeaderOverlay;
-
-    // Collect stale headers with their latest texts.
-    const texts = new Map<string, string>();
-    if (enabled) {
-      for (const s of this.statuses.values()) {
-        if (s.verdict !== 'stale') continue;
-        const text = this.lastTexts.get(s.path);
-        if (text !== undefined) texts.set(s.path, text);
-      }
-    }
-
-    const platformDir = platformDirName(this.deps.platform);
-    const { entries, skipped } = buildOverlayEntries(
-      projectDir,
-      texts,
-      (headerPath) => {
-        const c = findGeneratedHeaders(headerPath, projectDir, platformDir);
-        return c.map((m) => ({ path: m.path, fileId: m.fileId }));
-      },
-      (p) => readTextFile(p),
-    );
-
-    // Signature: content hash of all virtual copies + covered paths.
-    const sig = crypto.createHash('sha1')
-      .update(entries.map((e) => `${e.realPath}\0${e.virtualContent}`).join('\0'))
-      .digest('hex');
-    const wasActive = this.overlayActive;
-    const yamlPath = uhtOverlayYamlPath(projectDir);
-    const existedBefore = this.overlayExisted || fs.existsSync(yamlPath);
-    if (sig === this.lastOverlaySig) {
-      // Content unchanged — but overlayActive may need updating if the
-      // enabled flag flipped with identical (empty) content.
-      this.overlayActive = entries.length > 0;
-      return;
-    }
-    this.lastOverlaySig = sig;
-
-    writeOverlayFiles(projectDir, entries);
-    this.overlayExisted = true;
-    this.overlayActive = entries.length > 0;
-    const coveredPaths = entries.map((e) => e.realPath);
-    if (entries.length > 0) {
-      log.debug(`UHT overlay: ${entries.length} generated headers bridged, ${skipped.length} skipped`);
-      // First creation -> the managed compile DB needs the -ivfsoverlay flag.
-      if (!existedBefore) this.deps.requestEnvRefresh?.();
-      // Nudge clangd so it reparses TUs whose virtual .generated.h changed.
-      this.deps.nudgeClangd?.(coveredPaths);
-      this.scheduleOverlayCheck();
-    } else if (wasActive) {
-      log.debug('UHT overlay: no stale headers left — overlay emptied');
-      // clangd may still hold the virtual preamble — nudge it to re-read
-      // the now-fresh real .generated.h files.
-      const emptied = this.overlayPaths.filter((p) => !coveredPaths.includes(p));
-      if (emptied.length > 0) this.deps.nudgeClangd?.(emptied);
-    }
-    this.overlayPaths = coveredPaths;
-    if (this.overlayActive !== wasActive) this.deps.onChange();
-  }
-
-  /**
-   * After an overlay rewrite, clangd may not reparse on its own
-   * (didChangeWatchedFiles doesn't reliably cover Intermediate/ files).
-   * Check shortly after: if thunk diagnostics persist on any stale header,
-   * escalate to the idle-gated clangd restart so squiggles still clear.
-   */
-  private scheduleOverlayCheck(): void {
-    if (!this.deps.hasThunkDiagnostics) return;
-    if (this.overlayCheckTimer) clearTimeout(this.overlayCheckTimer);
-    this.overlayCheckTimer = setTimeout(() => {
-      this.overlayCheckTimer = null;
-      // A restart is already scheduled or just happened — don't pile on.
-      // The cooldown also prevents thrash when the overlay can't fix a
-      // drift (ambiguous match, 'missing' generated.h, etc.).
-      if (this.restartPending) return;
-      if (Date.now() - this.lastRestartAt < UhtService.ESCALATION_COOLDOWN_MS) return;
-      const stillStale = [...this.statuses.values()].filter(
-        (s) => s.verdict === 'stale' && this.deps.hasThunkDiagnostics!(s.path),
-      );
-      if (stillStale.length > 0) {
-        log.debug(`UHT overlay: ${stillStale.length} header(s) still show thunk errors — scheduling clangd restart`);
-        this.restartPending = true;
-        this.scheduleClangdRestart();
-      }
-    }, 1500);
-  }
-
   dispose(): void {
     for (const t of this.analyzeTimers.values()) clearTimeout(t);
     this.analyzeTimers.clear();
     if (this.restartTimer) clearTimeout(this.restartTimer);
-    if (this.overlayCheckTimer) clearTimeout(this.overlayCheckTimer);
   }
 }
 

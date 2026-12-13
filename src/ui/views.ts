@@ -27,7 +27,6 @@ export interface ViewState {
     uhtRunning: boolean;
     lastRunAt: number | null;
     lastRunOk: boolean | null;
-    overlayActive: boolean;
   } | null;
 }
 
@@ -198,7 +197,7 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
         : gh.staleCount > 0 ? `${gh.staleCount} stale`
         : 'Up to date';
       ghChildren.push(item(label, {
-        description: `${gh.trackedCount === 1 ? '1 header tracked' : `${gh.trackedCount} headers tracked`}${gh.overlayActive ? ' · overlay' : ''}`,
+        description: `${gh.trackedCount === 1 ? '1 header tracked' : `${gh.trackedCount} headers tracked`}`,
         iconPath: new vscode.ThemeIcon(gh.uhtRunning ? 'sync~spin' : gh.staleCount > 0 ? 'warning' : 'check'),
         tooltip: gh.lastRunAt
           ? `Last UHT run: ${new Date(gh.lastRunAt).toLocaleTimeString()} (${gh.lastRunOk ? 'ok' : 'failed'})`

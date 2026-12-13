@@ -148,21 +148,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === p);
       return doc ? doc.getText() : null;
     },
-    nudgeClangd: (paths) => {
-      const client = clangdManager.getState().client;
-      if (!client) return;
-      void Promise.resolve(client.sendNotification('workspace/didChangeWatchedFiles', {
-        changes: paths.map((p) => ({ uri: vscode.Uri.file(p).toString(), type: 2 })),
-      })).catch(() => { /* clangd may not watch these — harmless */ });
-    },
-    requestEnvRefresh: () => void refresh(),
-    hasThunkDiagnostics: (headerPath) => {
-      const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === headerPath);
-      if (!doc) return false;
-      return vscode.languages.getDiagnostics(doc.uri).some((d) =>
-        /generated\.h.*(not found|no such file)|FID_|Unknown type name|type specifier is required/i.test(d.message),
-      );
-    },
   });
   context.subscriptions.push({ dispose: () => uhtService.dispose() });
 
@@ -225,6 +210,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
 
   const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdIndexPriority', 'clangdEngineIncludes', 'clangdEngineStaticIndex', 'clangdIndexerPath'];
+  const scanMissingGen = (): Set<string> => {
+    const missing = new Set<string>();
+    for (const [uri, diags] of vscode.languages.getDiagnostics()) {
+      for (const d of diags) {
+        if (/generated\.h/i.test(d.message) && /file not found|no such file|not found/i.test(d.message)) {
+          missing.add(uri.toString());
+        }
+      }
+    }
+    return missing;
+  };
   context.subscriptions.push(
     clangdManager.onStateChange(() => {
       refreshAll();
@@ -364,19 +360,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // Detect missing .generated.h (new UCLASS headers before UHT has run)
     // and offer to build so reflection headers get generated.
     // Debounced: clangd can transiently report file-not-found while UHT is
-    // mid-regeneration or the VFS overlay is being swapped — only act on
-    // diagnostics that persist.
-    const scanMissingGen = (): Set<string> => {
-      const missing = new Set<string>();
-      for (const [uri, diags] of vscode.languages.getDiagnostics()) {
-        for (const d of diags) {
-          if (/generated\.h/i.test(d.message) && /file not found|no such file|not found/i.test(d.message)) {
-            missing.add(uri.toString());
-          }
-        }
-      }
-      return missing;
-    };
+    // mid-regeneration — only act on diagnostics that persist.
     vscode.languages.onDidChangeDiagnostics(() => {
       if (missingGenTimer) clearTimeout(missingGenTimer);
       missingGenTimer = setTimeout(() => {
