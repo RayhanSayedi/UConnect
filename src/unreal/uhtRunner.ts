@@ -131,6 +131,12 @@ export interface UhtServiceStatus {
   uhtRunning: boolean;
   lastRunAt: number | null;
   lastRunOk: boolean | null;
+  /** Milliseconds UHT has been running (0 when idle). */
+  uhtElapsedMs: number;
+  /** ms until the next debounced analyze fires (which may trigger UHT). */
+  nextAnalyzeInMs: number | null;
+  /** ms until the idle-gated clangd restart fires (null when none pending). */
+  restartInMs: number | null;
 }export interface UhtServiceDeps {
   getSnapshot: () => EnvSnapshot | null;
   getConfig: () => UConnectConfig;
@@ -166,8 +172,10 @@ export class UhtService {
   private readonly deps: UhtServiceDeps;
   private readonly statuses = new Map<string, UhtHeaderStatus>();
   private readonly analyzeTimers = new Map<string, NodeJS.Timeout>();
+  private readonly analyzeScheduledAt = new Map<string, number>();
   private readonly tracked = new Set<string>();
   private uhtRunning = false;
+  private uhtStartedAt: number | null = null;
   private rerunRequested = false;
   private lastRunAt: number | null = null;
   private lastRunOk: boolean | null = null;
@@ -187,8 +195,10 @@ export class UhtService {
     this.tracked.add(headerPath);
     const existing = this.analyzeTimers.get(headerPath);
     if (existing) clearTimeout(existing);
+    this.analyzeScheduledAt.set(headerPath, Date.now());
     this.analyzeTimers.set(headerPath, setTimeout(() => {
       this.analyzeTimers.delete(headerPath);
+      this.analyzeScheduledAt.delete(headerPath);
       this.analyze(headerPath);
     }, ANALYZE_DEBOUNCE_MS));
   }
@@ -233,12 +243,28 @@ export class UhtService {
     for (const s of this.statuses.values()) {
       if (s.verdict === 'stale' || s.verdict === 'missing') staleCount++;
     }
+    // Earliest pending debounced analyze — the soonest a UHT run could start.
+    let nextAnalyzeInMs: number | null = null;
+    const now = Date.now();
+    for (const at of this.analyzeScheduledAt.values()) {
+      const inMs = Math.max(0, at + ANALYZE_DEBOUNCE_MS - now);
+      if (nextAnalyzeInMs === null || inMs < nextAnalyzeInMs) nextAnalyzeInMs = inMs;
+    }
+    // Idle-gated restart ETA: fires once the user has been idle for the delay.
+    let restartInMs: number | null = null;
+    if (this.restartPending) {
+      const delay = this.deps.getConfig().uhtRestartDelayMs;
+      restartInMs = Math.max(0, delay - this.deps.idleMs());
+    }
     return {
       staleCount,
       trackedCount: this.tracked.size,
       uhtRunning: this.uhtRunning,
       lastRunAt: this.lastRunAt,
       lastRunOk: this.lastRunOk,
+      uhtElapsedMs: this.uhtStartedAt === null ? 0 : now - this.uhtStartedAt,
+      nextAnalyzeInMs,
+      restartInMs,
     };
   }
 
@@ -340,6 +366,7 @@ export class UhtService {
       return null;
     }
     this.uhtRunning = true;
+    this.uhtStartedAt = Date.now();
     this.deps.onChange();
     this.deps.logLine(`UConnect: refreshing generated headers via UHT (${targets.map((t) => t.name).join(', ')})…`);
     const config = this.deps.getConfig();
@@ -370,6 +397,7 @@ export class UhtService {
       return null;
     } finally {
       this.uhtRunning = false;
+      this.uhtStartedAt = null;
       this.deps.onChange();
       // Re-analyze so statuses reflect regenerated files, then honor any
       // coalesced rerun request.
@@ -467,6 +495,7 @@ export class UhtService {
   dispose(): void {
     for (const t of this.analyzeTimers.values()) clearTimeout(t);
     this.analyzeTimers.clear();
+    this.analyzeScheduledAt.clear();
     if (this.restartTimer) clearTimeout(this.restartTimer);
   }
 }

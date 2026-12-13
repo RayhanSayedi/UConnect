@@ -535,6 +535,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   indexMonitor.start();
 
+  // Tick the status bar once a second so the generated-header countdown
+  // (debounce -> UHT -> idle-gated clangd restart) stays live.
+  context.subscriptions.push(setInterval(() => {
+    const gh = uhtService.status();
+    if (gh.staleCount > 0 || gh.uhtRunning || gh.restartInMs !== null || gh.nextAnalyzeInMs !== null) {
+      statusBar.update(getState());
+    }
+  }, 1000));
+
   // Initial refresh — deferred so activation stays fast.
   setTimeout(() => void refresh(), 500);
 

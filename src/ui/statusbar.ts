@@ -35,9 +35,25 @@ export class UConnectStatusBar {
     } else if (state.index?.indexing) {
       this.item.text = `$(sync~spin) UConnect indexing (${state.index.fileCount})`;
     } else if (state.clangdState === 'running') {
-      this.item.text = state.generatedHeaders && state.generatedHeaders.staleCount > 0
-        ? `$(warning) UConnect (${state.generatedHeaders.staleCount} stale gen)`
-        : '$(check) UConnect';
+      const gh = state.generatedHeaders;
+      const ghActive = gh && (gh.staleCount > 0 || gh.uhtRunning || gh.restartInMs !== null);
+      if (ghActive) {
+        // Phase-aware countdown: debounce -> UHT run -> idle-gated restart.
+        let phase: string;
+        if (gh!.uhtRunning) {
+          phase = `UHT ${Math.max(1, Math.ceil(gh!.uhtElapsedMs / 1000))}s`;
+        } else if (gh!.restartInMs !== null) {
+          phase = `restart ${Math.max(1, Math.ceil(gh!.restartInMs / 1000))}s`;
+        } else if (gh!.nextAnalyzeInMs !== null) {
+          phase = gh!.nextAnalyzeInMs < 1000 ? 'UHT soon' : `UHT in ${Math.ceil(gh!.nextAnalyzeInMs / 1000)}s`;
+        } else {
+          phase = 'stale';
+        }
+        const count = gh!.staleCount > 0 ? `${gh!.staleCount} stale gen · ` : '';
+        this.item.text = `$(warning) UConnect (${count}${phase})`;
+      } else {
+        this.item.text = '$(check) UConnect';
+      }
     } else if (state.clangdState === 'error') {
       this.item.text = '$(error) UConnect';
     } else if (errors > 0) {
@@ -63,7 +79,11 @@ export class UConnectStatusBar {
     }
     const gh = state.generatedHeaders;
     if (gh && gh.trackedCount > 0) {
-      lines.push(`Generated headers: ${gh.staleCount} stale / ${gh.trackedCount} tracked${gh.uhtRunning ? ' (UHT running)' : ''}`);
+      const phase = gh.uhtRunning ? `UHT running (${Math.ceil(gh.uhtElapsedMs / 1000)}s)`
+        : gh.restartInMs !== null ? `clangd restart in ~${Math.ceil(gh.restartInMs / 1000)}s`
+        : gh.nextAnalyzeInMs !== null ? 'UHT pending (debounce)'
+        : null;
+      lines.push(`Generated headers: ${gh.staleCount} stale / ${gh.trackedCount} tracked${phase ? ` — ${phase}` : ''}`);
     }
     const missingReqs = state.requirements.filter((r) => r.status === 'missing' || r.status === 'warn');
     if (missingReqs.length > 0) {
