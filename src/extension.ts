@@ -539,7 +539,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   setTimeout(() => void refresh(), 500);
 
   // Auto-start clangd once we know there's a compile DB and clangd binary.
-  // Deferred further to keep activation snappy on a 4-thread machine.
+  // clangd's own startup is async — the remaining delay is just the dominant
+  // preamble build, which no setting can avoid.
   setTimeout(async () => {
     try {
       await refresh();
@@ -557,7 +558,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     } catch (e) {
       logger.error('clangd auto-start failed', e);
     }
-  }, 2500);
+  }, 1000);
 
   context.subscriptions.push({
     dispose: () => {
