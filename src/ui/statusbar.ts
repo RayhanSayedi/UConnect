@@ -41,7 +41,9 @@ export class UConnectStatusBar {
         // Phase-aware countdown: debounce -> UHT run -> idle-gated restart.
         let phase: string;
         if (gh!.uhtRunning) {
-          phase = `UHT ${Math.max(1, Math.ceil(gh!.uhtElapsedMs / 1000))}s`;
+          phase = gh!.uhtEtaMs !== null
+            ? `UHT ~${Math.max(1, Math.ceil(gh!.uhtEtaMs / 1000))}s`
+            : `UHT ${Math.max(1, Math.ceil(gh!.uhtElapsedMs / 1000))}s`;
         } else if (gh!.restartInMs !== null) {
           phase = `restart ${Math.max(1, Math.ceil(gh!.restartInMs / 1000))}s`;
         } else if (gh!.nextAnalyzeInMs !== null) {
@@ -79,7 +81,8 @@ export class UConnectStatusBar {
     }
     const gh = state.generatedHeaders;
     if (gh && gh.trackedCount > 0) {
-      const phase = gh.uhtRunning ? `UHT running (${Math.ceil(gh.uhtElapsedMs / 1000)}s)`
+      const phase = gh.uhtRunning
+        ? (gh.uhtEtaMs !== null ? `UHT ~${Math.max(1, Math.ceil(gh.uhtEtaMs / 1000))}s left` : `UHT running (${Math.ceil(gh.uhtElapsedMs / 1000)}s)`)
         : gh.restartInMs !== null ? `clangd restart in ~${Math.ceil(gh.restartInMs / 1000)}s`
         : gh.nextAnalyzeInMs !== null ? 'UHT pending (debounce)'
         : null;

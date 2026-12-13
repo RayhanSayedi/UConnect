@@ -28,6 +28,7 @@ export interface ViewState {
     lastRunAt: number | null;
     lastRunOk: boolean | null;
     uhtElapsedMs: number;
+    uhtEtaMs: number | null;
     nextAnalyzeInMs: number | null;
     restartInMs: number | null;
   } | null;

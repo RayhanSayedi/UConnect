@@ -133,6 +133,8 @@ export interface UhtServiceStatus {
   lastRunOk: boolean | null;
   /** Milliseconds UHT has been running (0 when idle). */
   uhtElapsedMs: number;
+  /** Estimated ms until UHT finishes (from last run's duration; null if unknown). */
+  uhtEtaMs: number | null;
   /** ms until the next debounced analyze fires (which may trigger UHT). */
   nextAnalyzeInMs: number | null;
   /** ms until the idle-gated clangd restart fires (null when none pending). */
@@ -179,6 +181,7 @@ export class UhtService {
   private rerunRequested = false;
   private lastRunAt: number | null = null;
   private lastRunOk: boolean | null = null;
+  private lastRunDurationMs: number | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private restartPending = false;
   private warnedNoTargets = false;
@@ -263,6 +266,9 @@ export class UhtService {
       lastRunAt: this.lastRunAt,
       lastRunOk: this.lastRunOk,
       uhtElapsedMs: this.uhtStartedAt === null ? 0 : now - this.uhtStartedAt,
+      uhtEtaMs: this.uhtStartedAt !== null && this.lastRunDurationMs !== null
+        ? Math.max(0, this.lastRunDurationMs - (now - this.uhtStartedAt))
+        : null,
       nextAnalyzeInMs,
       restartInMs,
     };
@@ -382,6 +388,7 @@ export class UhtService {
       });
       this.lastRunAt = Date.now();
       this.lastRunOk = result.success;
+      this.lastRunDurationMs = result.durationMs;
       if (result.success) {
         this.deps.logLine('UConnect: UHT finished — will restart clangd once you are idle.');
         this.restartPending = true;
@@ -436,6 +443,7 @@ export class UhtService {
         });
         this.lastRunAt = Date.now();
         this.lastRunOk = result.success;
+        this.lastRunDurationMs = result.durationMs;
         if (result.success) {
           this.restartPending = true;
           this.scheduleClangdRestart();
