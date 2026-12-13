@@ -160,6 +160,10 @@ export interface UhtServiceStatus {
    * disk so analysis reflects what clangd actually parses. Falls back to fs.
    */
   readText?: (filePath: string) => string | null;
+  /** Last successful UHT duration from a previous session (for ETA estimate). */
+  initialRunDurationMs?: number;
+  /** Persist a completed UHT run's duration (e.g. globalState). */
+  onRunDuration?: (durationMs: number) => void;
 }
 
 const ANALYZE_DEBOUNCE_MS = 750;
@@ -191,6 +195,7 @@ export class UhtService {
 
   constructor(deps: UhtServiceDeps) {
     this.deps = deps;
+    this.lastRunDurationMs = deps.initialRunDurationMs ?? null;
   }
 
   /** Debounced entry point for document change/save events. */
@@ -389,6 +394,7 @@ export class UhtService {
       this.lastRunAt = Date.now();
       this.lastRunOk = result.success;
       this.lastRunDurationMs = result.durationMs;
+      if (result.success) this.deps.onRunDuration?.(result.durationMs);
       if (result.success) {
         this.deps.logLine('UConnect: UHT finished — will restart clangd once you are idle.');
         this.restartPending = true;
@@ -444,6 +450,7 @@ export class UhtService {
         this.lastRunAt = Date.now();
         this.lastRunOk = result.success;
         this.lastRunDurationMs = result.durationMs;
+        if (result.success) this.deps.onRunDuration?.(result.durationMs);
         if (result.success) {
           this.restartPending = true;
           this.scheduleClangdRestart();

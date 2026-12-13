@@ -148,6 +148,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === p);
       return doc ? doc.getText() : null;
     },
+    initialRunDurationMs: context.globalState.get<number>('uconnect.lastUhtDurationMs'),
+    onRunDuration: (ms) => void context.globalState.update('uconnect.lastUhtDurationMs', ms),
   });
   context.subscriptions.push({ dispose: () => uhtService.dispose() });
 
