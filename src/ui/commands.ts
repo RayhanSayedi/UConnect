@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
+import { spawn } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import { EnvSnapshot, EngineInfo } from '../core/types';
@@ -191,6 +192,27 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
   disposables.push(vscode.commands.registerCommand('uconnect.buildEditor', () => runBuild(ctx, 'editor')));
   disposables.push(vscode.commands.registerCommand('uconnect.buildGame', () => runBuild(ctx, 'game')));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.togglePanelStyle', async () => {
+    const cfg = vscode.workspace.getConfiguration('uconnect');
+    const current = cfg.get<string>('panelStyle', 'webview');
+    const next = current === 'webview' ? 'tree' : 'webview';
+    await cfg.update('panelStyle', next, vscode.ConfigurationTarget.Global);
+    vscode.window.showInformationMessage(`UConnect: panel style → ${next}`);
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.openExtensionSettings', () =>
+    vscode.commands.executeCommand('workbench.action.openSettings', 'uconnect.panelStyle')));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.buildAndLaunchEditor', async () => {
+    if (await runBuild(ctx, 'editor')) {
+      launchProjectEditor(ctx);
+    }
+  }));
+  disposables.push(vscode.commands.registerCommand('uconnect.launchEditor', () => {
+    launchProjectEditor(ctx);
+  }));
+  disposables.push(vscode.commands.registerCommand('uconnect.buildMenu', () => showBuildMenu(ctx)));
 
   disposables.push(vscode.commands.registerCommand('uconnect.buildEngineIndex', async () => {
     const ensured = await ensureProjectAndEngine(ctx);
@@ -459,36 +481,29 @@ async function maybeStartClangd(ctx: CommandContext): Promise<void> {
   });
 }
 
-async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<void> {
+async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<boolean> {
   const snap = ctx.getSnapshot();
   if (!snap?.project || !snap.engine) {
     vscode.window.showWarningMessage('UConnect: project or engine not resolved.');
-    return;
+    return false;
   }
   if (ctx.ubtRunner.isBuilding) {
     vscode.window.showWarningMessage('UConnect: a build is already running.');
-    return;
+    return false;
   }
   const config = getConfig();
   const target = pickTarget(snap.buildTargets, kind);
   if (!target) {
     vscode.window.showWarningMessage(`UConnect: no ${kind} build target discovered for this project.`);
-    return;
+    return false;
   }
-
-  const confirm = await vscode.window.showWarningMessage(
-    `Build ${target.name} (${config.buildConfiguration})?`,
-    { modal: false },
-    'Build'
-  );
-  if (confirm !== 'Build') return;
 
   ctx.setIsBuilding(true);
   ctx.buildDiagnostics.clear();
   try {
     const result = await vscode.window.withProgress(
       {
-        location: vscode.ProgressLocation.Notification,
+        location: vscode.ProgressLocation.Window,
         title: `UConnect: building ${target.name}…`,
         cancellable: true,
       },
@@ -542,10 +557,59 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<v
     } else if (!result.cancelled) {
       vscode.window.showErrorMessage(`UConnect: ${summary}. See "UConnect Build" output.`);
     }
+    return result.success;
   } catch (e) {
     ctx.setLastBuildResult(`Build error: ${e instanceof Error ? e.message : e}`);
     vscode.window.showErrorMessage(`UConnect: build failed to start: ${e instanceof Error ? e.message : e}`);
+    return false;
   } finally {
     ctx.setIsBuilding(false);
+  }
+}
+
+/** Path to the engine's UnrealEditor binary for the host platform. */
+function editorBinary(engineRoot: string): string | null {
+  const plat = getPlatform();
+  const dir = plat.isWindows ? 'Win64' : plat.isMac ? 'Mac' : 'Linux';
+  const bin = path.join(engineRoot, 'Engine', 'Binaries', dir, `UnrealEditor${plat.exeSuffix}`);
+  return fs.existsSync(bin) ? bin : null;
+}
+
+function launchProjectEditor(ctx: CommandContext): boolean {
+  const snap = ctx.getSnapshot();
+  if (!snap?.project || !snap.engine) {
+    vscode.window.showWarningMessage('UConnect: project or engine not resolved.');
+    return false;
+  }
+  const bin = editorBinary(snap.engine.rootPath);
+  if (!bin) {
+    vscode.window.showWarningMessage(`UConnect: UnrealEditor binary not found under ${snap.engine.rootPath}/Engine/Binaries.`);
+    return false;
+  }
+  const proc = spawn(bin, [snap.project.uprojectPath], { detached: true, stdio: 'ignore' });
+  proc.unref();
+  log.info(`launched editor: ${bin} ${snap.project.uprojectPath}`);
+  return true;
+}
+
+/** QuickPick with every build-related action — the toolbar "dropdown". */
+async function showBuildMenu(ctx: CommandContext): Promise<void> {
+  const picks: vscode.QuickPickItem[] = [
+    { label: '$(play) Build & Launch Editor', description: 'default' },
+    { label: '$(tools) Build Editor' },
+    { label: '$(package) Build Game' },
+    { label: '$(database) Build Engine Index' },
+    { label: '$(sync) Regenerate Generated Headers (UHT)' },
+    { label: '$(folder-opened) Launch Editor (no build)' },
+  ];
+  const sel = await vscode.window.showQuickPick(picks, { placeHolder: 'UConnect build actions' });
+  if (!sel) return;
+  switch (picks.indexOf(sel)) {
+    case 0: await vscode.commands.executeCommand('uconnect.buildAndLaunchEditor'); break;
+    case 1: await vscode.commands.executeCommand('uconnect.buildEditor'); break;
+    case 2: await vscode.commands.executeCommand('uconnect.buildGame'); break;
+    case 3: await vscode.commands.executeCommand('uconnect.buildEngineIndex'); break;
+    case 4: await vscode.commands.executeCommand('uconnect.regenerateGeneratedHeaders'); break;
+    case 5: launchProjectEditor(ctx); break;
   }
 }

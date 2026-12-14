@@ -15,6 +15,11 @@ import {
 
 const log = new Logger('uht');
 
+/** Delay before auto-retrying a failed UHT run. */
+const UHT_RETRY_DELAY_MS = 15_000;
+/** Max consecutive auto-retries for the same drift before giving up. */
+const UHT_MAX_AUTO_RETRIES = 5;
+
 export interface UhtRunResult {
   success: boolean;
   exitCode: number | null;
@@ -121,6 +126,8 @@ export interface UhtHeaderStatus {
   staleCount: number;
   /** Sorted expected FID keys that are missing — part of the run signature. */
   staleKeys: string[];
+  /** UFUNCTION names missing their exec thunk — part of the run signature. */
+  missingFns: string[];
 }
 
 export interface UhtServiceStatus {
@@ -139,7 +146,31 @@ export interface UhtServiceStatus {
   nextAnalyzeInMs: number | null;
   /** ms until the idle-gated clangd restart fires (null when none pending). */
   restartInMs: number | null;
-}export interface UhtServiceDeps {
+}export interface UhtError {
+  filePath: string;
+  line: number;
+  column: number;
+  message: string;
+}
+
+/** Parse `path/File.h(50): Error: msg` / `(50,5):` lines from UHT output. */
+export function parseUhtErrors(output: string): UhtError[] {
+  const errors: UhtError[] = [];
+  const re = /^(.+)\((\d+)(?:,(\d+))?\):\s*Error:\s*(.+)$/;
+  for (const line of output.split('\n')) {
+    const m = re.exec(line.trim());
+    if (!m) continue;
+    errors.push({
+      filePath: m[1]!.trim(),
+      line: parseInt(m[2]!, 10),
+      column: m[3] ? parseInt(m[3], 10) : 1,
+      message: m[4]!.trim(),
+    });
+  }
+  return errors;
+}
+
+export interface UhtServiceDeps {
   getSnapshot: () => EnvSnapshot | null;
   getConfig: () => UConnectConfig;
   /** True while a full UBT build is running (UHT must not race it). */
@@ -152,6 +183,13 @@ export interface UhtServiceStatus {
   buildOutput: (text: string) => void;
   /** Lifecycle line sink -> "UConnect clangd" channel. */
   logLine: (text: string) => void;
+  /** UHT parse errors for editor diagnostics ([] on success). */
+  reportUhtErrors?: (errors: UhtError[]) => void;
+  /**
+   * Save dirty editor buffers before UHT runs — UHT reads headers from
+   * disk, so unsaved CodeLens/manual fixes would be invisible to it.
+   */
+  saveDirtyDocs?: () => Promise<void>;
   /** Called whenever tracked status changes (refresh UI). */
   onChange: () => void;
   platform: PlatformInfo;
@@ -160,10 +198,6 @@ export interface UhtServiceStatus {
    * disk so analysis reflects what clangd actually parses. Falls back to fs.
    */
   readText?: (filePath: string) => string | null;
-  /** Last successful UHT duration from a previous session (for ETA estimate). */
-  initialRunDurationMs?: number;
-  /** Persist a completed UHT run's duration (e.g. globalState). */
-  onRunDuration?: (durationMs: number) => void;
 }
 
 const ANALYZE_DEBOUNCE_MS = 750;
@@ -192,10 +226,15 @@ export class UhtService {
   /** Signature of the stale set the last auto-UHT run targeted — prevents
    *  infinite UHT respawns when regeneration can't fix the drift. */
   private lastAutoSig: string | null = null;
+  /** Retry state for failed UHT runs — a failed run must not block forever. */
+  private uhtRetryTimer: NodeJS.Timeout | null = null;
+  private nextUhtAttemptAt = 0;
+  private uhtFailCount = 0;
+  private failSig: string | null = null;
+  private blockedSig: string | null = null;
 
   constructor(deps: UhtServiceDeps) {
     this.deps = deps;
-    this.lastRunDurationMs = deps.initialRunDurationMs ?? null;
   }
 
   /** Debounced entry point for document change/save events. */
@@ -232,6 +271,7 @@ export class UhtService {
       verdict: result.verdict,
       staleCount: result.staleSites.length,
       staleKeys: result.staleSites.map((s) => s.expectedKey).sort(),
+      missingFns: [...result.missingFunctions].sort(),
     };
     this.statuses.set(headerPath, status);
     if (prev?.verdict !== status.verdict || prev?.staleCount !== status.staleCount) {
@@ -327,7 +367,7 @@ export class UhtService {
   /** Signature of the current stale/missing set — changes when line numbers move. */
   private staleSignature(): string {
     return this.staleHeaders()
-      .map((s) => `${s.path}:${s.verdict}:${s.staleKeys.join(',')}`)
+      .map((s) => `${s.path}:${s.verdict}:${s.staleKeys.join(',')}:${s.missingFns.join(',')}`)
       .sort()
       .join('|');
   }
@@ -338,10 +378,21 @@ export class UhtService {
     if (!config.autoRefreshGeneratedHeaders) return;
     if (this.staleHeaders().length === 0) {
       this.lastAutoSig = null;
+      this.resetRetryState();
+      // Everything fresh — any squiggled UHT errors are resolved (UHT may
+      // have run via build/manual regen), so clear them.
+      this.deps.reportUhtErrors?.([]);
       return;
     }
     const sig = this.staleSignature();
-    if (sig === this.lastAutoSig) return; // already ran UHT for exactly this drift
+    if (sig === this.blockedSig || sig === this.lastAutoSig) return;
+    if (Date.now() < this.nextUhtAttemptAt) return; // failure cooldown
+    if (sig !== this.failSig) {
+      // New drift — fresh retry budget.
+      this.uhtFailCount = 0;
+      this.failSig = sig;
+      this.blockedSig = null;
+    }
     if (this.uhtRunning) {
       // Only queue a rerun when the drift actually changed — a clangd
       // restart mid-UHT re-analyzes the same stale set the running UHT
@@ -381,6 +432,8 @@ export class UhtService {
     this.deps.onChange();
     this.deps.logLine(`UConnect: refreshing generated headers via UHT (${targets.map((t) => t.name).join(', ')})…`);
     const config = this.deps.getConfig();
+    await this.deps.saveDirtyDocs?.();
+    let uhtOutput = '';
     try {
       const result = await runUnrealHeaderTool({
         engine: snap.engine,
@@ -388,25 +441,30 @@ export class UhtService {
         targetNames: targets.map((t) => t.name),
         config,
         platform: this.deps.platform,
-        output: this.deps.buildOutput,
+        output: (t) => {
+          uhtOutput += t;
+          this.deps.buildOutput(t);
+        },
         timeoutMs: config.uhtTimeoutMs,
       });
       this.lastRunAt = Date.now();
       this.lastRunOk = result.success;
       this.lastRunDurationMs = result.durationMs;
-      if (result.success) this.deps.onRunDuration?.(result.durationMs);
       if (result.success) {
+        this.resetRetryState();
+        this.deps.reportUhtErrors?.([]);
         this.deps.logLine('UConnect: UHT finished — will restart clangd once you are idle.');
         this.restartPending = true;
         this.scheduleClangdRestart();
       } else {
-        this.deps.logLine(`UConnect: UHT failed (exit ${result.exitCode}) — see "UConnect Build" output.`);
+        this.deps.reportUhtErrors?.(parseUhtErrors(uhtOutput));
+        this.noteUhtFailure(`UHT failed (exit ${result.exitCode})`);
       }
       return result;
     } catch (e) {
       this.lastRunAt = Date.now();
       this.lastRunOk = false;
-      this.deps.logLine(`UConnect: UHT failed to start — ${e instanceof Error ? e.message : e}`);
+      this.noteUhtFailure(`UHT failed to start — ${e instanceof Error ? e.message : e}`);
       return null;
     } finally {
       this.uhtRunning = false;
@@ -420,6 +478,41 @@ export class UhtService {
         this.maybeRunUht();
       }
     }
+  }
+
+  /** Clear retry/cooldown state (success, fresh headers, dispose). */
+  private resetRetryState(): void {
+    this.nextUhtAttemptAt = 0;
+    this.uhtFailCount = 0;
+    this.failSig = null;
+    this.blockedSig = null;
+    if (this.uhtRetryTimer) {
+      clearTimeout(this.uhtRetryTimer);
+      this.uhtRetryTimer = null;
+    }
+  }
+
+  /**
+   * A UHT run failed. Release lastAutoSig so the drift can be retried —
+   * with a cooldown plus bounded auto-retries so a persistent failure
+   * (e.g. a header parse error) doesn't loop forever.
+   */
+  private noteUhtFailure(reason: string): void {
+    this.lastAutoSig = null;
+    this.nextUhtAttemptAt = Date.now() + UHT_RETRY_DELAY_MS;
+    this.uhtFailCount++;
+    const sig = this.staleSignature();
+    if (this.uhtFailCount >= UHT_MAX_AUTO_RETRIES) {
+      this.blockedSig = sig;
+      this.deps.logLine(`UConnect: ${reason} — auto-retry paused after ${UHT_MAX_AUTO_RETRIES} attempts; fix the error or edit the header to retry.`);
+      return;
+    }
+    this.deps.logLine(`UConnect: ${reason} — auto-retry in ${UHT_RETRY_DELAY_MS / 1000}s (attempt ${this.uhtFailCount + 1}/${UHT_MAX_AUTO_RETRIES}). See "UConnect Build" output.`);
+    this.uhtRetryTimer = setTimeout(() => {
+      this.uhtRetryTimer = null;
+      this.maybeRunUht();
+    }, UHT_RETRY_DELAY_MS);
+    this.uhtRetryTimer.unref?.();
   }
 
   /** Manual trigger (command palette / tree item): force a UHT run now. */
@@ -437,6 +530,8 @@ export class UhtService {
       const editor = snap.buildTargets.find((t) => t.kind === 'editor') ?? snap.buildTargets[0];
       if (!editor) return { ran: false, detail: 'no build targets discovered' };
       const config = this.deps.getConfig();
+      await this.deps.saveDirtyDocs?.();
+      let uhtOutput = '';
       try {
         const result = await runUnrealHeaderTool({
           engine: snap.engine,
@@ -444,13 +539,16 @@ export class UhtService {
           targetNames: [editor.name],
           config,
           platform: this.deps.platform,
-          output: this.deps.buildOutput,
+          output: (t) => {
+            uhtOutput += t;
+            this.deps.buildOutput(t);
+          },
           timeoutMs: config.uhtTimeoutMs,
         });
         this.lastRunAt = Date.now();
         this.lastRunOk = result.success;
         this.lastRunDurationMs = result.durationMs;
-        if (result.success) this.deps.onRunDuration?.(result.durationMs);
+        this.deps.reportUhtErrors?.(result.success ? [] : parseUhtErrors(uhtOutput));
         if (result.success) {
           this.restartPending = true;
           this.scheduleClangdRestart();
@@ -512,6 +610,7 @@ export class UhtService {
     this.analyzeTimers.clear();
     this.analyzeScheduledAt.clear();
     if (this.restartTimer) clearTimeout(this.restartTimer);
+    if (this.uhtRetryTimer) clearTimeout(this.uhtRetryTimer);
   }
 }
 

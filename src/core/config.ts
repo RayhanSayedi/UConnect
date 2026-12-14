@@ -26,6 +26,7 @@ export interface UConnectConfig {
   uhtDebounceMs: number;
   uhtRestartDelayMs: number;
   uhtTimeoutMs: number;
+  specifierValidation: boolean;
   logLevel: LogLevel;
 }
 
@@ -63,6 +64,7 @@ export function getConfig(): UConnectConfig {
     uhtDebounceMs: Math.max(0, read<number>('uhtDebounceMs', 750)),
     uhtRestartDelayMs: Math.max(0, read<number>('uhtRestartDelayMs', 2500)),
     uhtTimeoutMs: Math.max(1000, read<number>('uhtTimeoutMs', 600000)),
+    specifierValidation: read<boolean>('specifierValidation', true),
     logLevel: read<LogLevel>('logLevel', 'info'),
   };
 }

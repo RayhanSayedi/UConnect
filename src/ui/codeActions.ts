@@ -7,6 +7,7 @@ import { DeclarationIndex, DeclInfo } from '../unreal/declarationIndex';
 import { headerIncludePath } from '../unreal/includePaths';
 import { includeInsertLine } from './autoInclude';
 import { addModuleToBuildCs, enablePluginInUproject, findBuildCsPath, readUproject } from '../unreal/projectFiles';
+import { SPECIFIER_NAMES, suggestSpecifiers } from '../unreal/specifiers';
 
 const log = new Logger('ui.codeactions');
 
@@ -63,6 +64,12 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
       return actions;
     }
     log.info(`UE quick-fix invoked: ${document.fileName} — ${diags.length} diagnostic(s) in context: ${diags.map((d) => d.message.slice(0, 80)).join(' | ')}`);
+
+    // UConnect's own specifier diagnostics → "did you mean" replacements.
+    for (const diag of diags) {
+      actions.push(...this.specifierFixes(document, diag));
+    }
+    if (actions.length > 0) return actions;
 
     const candidates: Array<{ typeName: string; diag: vscode.Diagnostic }> = [];
     for (const diag of diags) {
@@ -121,6 +128,24 @@ export class UConnectCodeActionProvider implements vscode.CodeActionProvider {
     }
     log.info(`UE quick-fix: returning ${actions.length} action(s)`);
     return actions;
+  }
+
+  /** "Did you mean X?" fixes for unknown/incomplete UE specifier diagnostics. */
+  private specifierFixes(document: vscode.TextDocument, diag: vscode.Diagnostic): vscode.CodeAction[] {
+    const code = typeof diag.code === 'string' ? diag.code : '';
+    if (!code.startsWith('specifier:')) return [];
+    const [, macro, name] = code.split(':');
+    if (!macro || !name) return [];
+
+    const suggestions = suggestSpecifiers(macro, name);
+    return suggestions.map((s, idx) => {
+      const action = new vscode.CodeAction(`Did you mean '${s}'?`, vscode.CodeActionKind.QuickFix);
+      action.diagnostics = [diag];
+      if (idx === 0) action.isPreferred = true;
+      action.edit = new vscode.WorkspaceEdit();
+      action.edit.replace(document.uri, diag.range, s);
+      return action;
+    });
   }
 
   /** Insert `class X;` after the last #include (skipped if already declared). */

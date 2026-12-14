@@ -12,6 +12,7 @@ import { BuildDiagnostics } from './build/diagnostics';
 import { BuildHistoryEntry } from './ui/commands';
 import { UbtRunner } from './build/ubt';
 import { UConnectTreeProvider, ViewState } from './ui/views';
+import { UConnectDashboardProvider } from './ui/dashboard';
 import { UConnectStatusBar } from './ui/statusbar';
 import { registerCommands } from './ui/commands';
 import { UConnectCodeActionProvider } from './ui/codeActions';
@@ -19,6 +20,10 @@ import { UConnectCodeLensProvider } from './ui/codeLens';
 import { DeclarationIndex } from './unreal/declarationIndex';
 import { UhtService } from './unreal/uhtRunner';
 import { UConnectCompletionProvider } from './ui/completion';
+import { UConnectSpecifierCompletionProvider } from './ui/specifierCompletion';
+import { UConnectSpecifierHoverProvider } from './ui/specifierHover';
+import { UConnectSpecifierDiagnostics } from './ui/specifierDiagnostics';
+import { UConnectFunctionSyncProvider, runFunctionSync } from './ui/functionSync';
 import { applyTypeCompletion } from './ui/autoInclude';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
 import { probeToolVersion } from './clangd/discovery';
@@ -111,17 +116,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     generatedHeaders: uhtService.status(),
   });
 
-  const providers: UConnectTreeProvider[] = [];
-  for (const section of ['overview', 'indexing', 'engine', 'toolchain', 'build', 'logs'] as const) {
-    const provider = new UConnectTreeProvider(section, getState);
-    providers.push(provider);
-    context.subscriptions.push(vscode.window.registerTreeDataProvider(`uconnect.${section}`, provider));
-  }
+  // Both panel implementations are registered; package.json `when` clauses on
+  // the contributed views show only the one matching uconnect.panelStyle.
+  const treeProvider = new UConnectTreeProvider(getState);
+  const dashboard = new UConnectDashboardProvider(getState);
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider('uconnect.panel', treeProvider),
+    vscode.window.registerWebviewViewProvider('uconnect.dashboard', dashboard),
+  );
 
-  const refreshAll = () => providers.forEach((p) => p.refresh());
+  const refreshAll = () => {
+    treeProvider.refresh();
+    dashboard.refresh();
+  };
 
   // UHT staleness service: watches project Source headers for reflection-thunk
   // line drift, runs UHT-only regeneration, and idle-gates the clangd restart.
+  // UHT parse errors -> editor squiggles, so a failed regen shows exactly
+  // which lines to fix. Editing those lines re-triggers staleness analysis
+  // and UHT retries automatically once the drift signature changes.
+  const uhtErrorDiags = vscode.languages.createDiagnosticCollection('uconnect-uht-errors');
+  const uhtDiagUris = new Set<string>();
+  let lastUhtErrorNotifyKey = '';
+  context.subscriptions.push({ dispose: () => uhtErrorDiags.dispose() });
+
   const uhtService = new UhtService({
     getSnapshot: () => snapshot,
     getConfig: () => getConfig(),
@@ -139,17 +157,61 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
     buildOutput: (text) => ubtRunner.channel.append(text),
     logLine: (text) => clangdManager.logLine(text),
+    reportUhtErrors: (errors) => {
+      const byFile = new Map<string, vscode.Diagnostic[]>();
+      for (const e of errors) {
+        const key = vscode.Uri.file(e.filePath).toString();
+        const pos = new vscode.Position(Math.max(0, e.line - 1), Math.max(0, e.column - 1));
+        const diag = new vscode.Diagnostic(
+          new vscode.Range(pos, pos),
+          e.message,
+          vscode.DiagnosticSeverity.Error,
+        );
+        diag.source = 'UConnect UHT';
+        const arr = byFile.get(key) ?? [];
+        arr.push(diag);
+        byFile.set(key, arr);
+      }
+      for (const u of uhtDiagUris) {
+        if (!byFile.has(u)) uhtErrorDiags.delete(vscode.Uri.parse(u));
+      }
+      uhtDiagUris.clear();
+      for (const [u, diags] of byFile) {
+        uhtErrorDiags.set(vscode.Uri.parse(u), diags);
+        uhtDiagUris.add(u);
+      }
+      if (errors.length === 0) {
+        lastUhtErrorNotifyKey = '';
+        return;
+      }
+      const key = errors.map((e) => `${e.filePath}:${e.line}:${e.message}`).join('|');
+      if (key !== lastUhtErrorNotifyKey) {
+        lastUhtErrorNotifyKey = key;
+        void vscode.window.showWarningMessage(
+          `UConnect: UHT failed — ${errors.length} error(s) squiggled in the editor. ` +
+          'Fix them and UHT retries automatically.',
+        );
+      }
+    },
     onChange: () => {
       refreshAll();
       statusBar.update(getState());
     },
     platform: getPlatform(),
+    // UHT reads headers from disk — flush dirty project buffers first or
+    // it regenerates from stale content (and re-reports the same errors).
+    saveDirtyDocs: async () => {
+      const projectDir = snapshot?.project?.projectDir;
+      const docs = vscode.workspace.textDocuments.filter(
+        (d) => d.isDirty && d.uri.scheme === 'file' &&
+          (!projectDir || d.uri.fsPath.startsWith(projectDir)),
+      );
+      await Promise.all(docs.map((d) => d.save()));
+    },
     readText: (p) => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === p);
       return doc ? doc.getText() : null;
     },
-    initialRunDurationMs: context.globalState.get<number>('uconnect.lastUhtDurationMs'),
-    onRunDuration: (ms) => void context.globalState.update('uconnect.lastUhtDurationMs', ms),
   });
   context.subscriptions.push({ dispose: () => uhtService.dispose() });
 
@@ -340,6 +402,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })(),
     onConfigChanged((e) => {
       logger.setLevel(getConfig().logLevel);
+      if (e.affectsConfiguration('uconnect.specifierValidation')) specifierDiags.refresh();
       void refresh().then(async () => {
         // Restart clangd only when a clangd-affecting setting changed.
         const clangdChanged = CLANGD_KEYS.some((k) => e.affectsConfiguration(`uconnect.${k}`));
@@ -433,6 +496,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
+  // UE specifier misspelling diagnostics — clangd can't see macro args.
+  // CodeLens doesn't auto-refresh on diagnostic changes, so each scan pokes it.
+  const codeLensProvider = new UConnectCodeLensProvider();
+  const plat = getPlatform();
+  const specifierDiags = new UConnectSpecifierDiagnostics(
+    () => codeLensProvider.refresh(),
+    () => snapshot?.project?.projectDir ?? null,
+    plat.isWindows ? 'Windows' : plat.isMac ? 'Mac' : 'Linux',
+  );
+  context.subscriptions.push(
+    { dispose: () => specifierDiags.dispose() },
+    vscode.workspace.onDidOpenTextDocument((d) => specifierDiags.onDidOpen(d)),
+    vscode.workspace.onDidChangeTextDocument((d) => specifierDiags.onDidChange(d.document)),
+    vscode.workspace.onDidCloseTextDocument((d) => specifierDiags.onDidClose(d)),
+    vscode.window.onDidChangeTextEditorSelection((e) => specifierDiags.onSelectionChanged(e.textEditor)),
+  );
+  logger.info('UE specifier diagnostics registered');
+
   // UE-aware quick fixes for clangd diagnostics (forward declare, module dep,
   // plugin enable, add include). Registered for cpp/c since clangd serves both.
   const codeActionProvider = new UConnectCodeActionProvider({
@@ -461,6 +542,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   logger.info('UE type completion provider registered');
 
+  // UE reflection-macro specifier completion (UPROPERTY/UFUNCTION/UCLASS/
+  // USTRUCT args) — clangd can't complete inside unexpanded macro arguments.
+  context.subscriptions.push(
+    vscode.languages.registerCompletionItemProvider(
+      [{ language: 'cpp' }, { language: 'c' }, { language: 'cuda' }, { language: 'objective-c' }, { language: 'objective-cpp' }],
+      new UConnectSpecifierCompletionProvider(),
+    ),
+  );
+  logger.info('UE specifier completion provider registered');
+
+  // Hover docs for specifier names inside macro args — same blind spot as
+  // completion: macro arguments aren't C++, so clangd has nothing to show.
+  context.subscriptions.push(
+    vscode.languages.registerHoverProvider(
+      [{ language: 'cpp' }, { language: 'c' }, { language: 'cuda' }, { language: 'objective-c' }, { language: 'objective-cpp' }],
+      new UConnectSpecifierHoverProvider(),
+    ),
+  );
+  logger.info('UE specifier hover provider registered');
+
   // Rider-style auto-import: runs after a declaration-index completion is
   // accepted — inserts the #include and offers module/plugin fixes.
   context.subscriptions.push(
@@ -472,7 +573,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Inline "UConnect: fix <Type>" lenses — guaranteed-visible quick fixes.
   context.subscriptions.push(
-    vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], new UConnectCodeLensProvider()),
+    vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], codeLensProvider),
     vscode.commands.registerCommand('uconnect.applyTypeFix', async (uri: vscode.Uri, line: number, _typeName: string) => {
       try {
         // Open the standard quick-fix menu (Ctrl+.) at the diagnostic line —
@@ -490,6 +591,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
   );
+
+  // Header↔cpp function pair sync — "Implement in Foo.cpp" /
+  // "Declare in Foo.h" lenses on unmatched functions. Counterpart edits
+  // don't retrigger lenses for this doc, so refresh on any cpp/h change.
+  const funcSyncProvider = new UConnectFunctionSyncProvider(() => snapshot);
+  let funcSyncTimer: NodeJS.Timeout | undefined;
+  context.subscriptions.push(
+    funcSyncProvider,
+    vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], funcSyncProvider),
+    vscode.commands.registerCommand('uconnect.functionSync', (args: Parameters<typeof runFunctionSync>[0]) =>
+      runFunctionSync(args, { onHeaderChanged: (p) => uhtService.onHeaderChanged(p) })),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (!/\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$/i.test(e.document.fileName)) return;
+      if (funcSyncTimer) clearTimeout(funcSyncTimer);
+      funcSyncTimer = setTimeout(() => funcSyncProvider.refresh(), 600);
+    }),
+    vscode.workspace.onDidSaveTextDocument(() => funcSyncProvider.refresh()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('uconnect.functionSync')) funcSyncProvider.refresh();
+    }),
+  );
+  logger.info('UE function sync provider registered');
 
   const commandDisposables = registerCommands({
     getSnapshot: () => snapshot,
@@ -542,6 +665,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const statusTick = setInterval(() => {
     const gh = uhtService.status();
     if (gh.staleCount > 0 || gh.uhtRunning || gh.restartInMs !== null || gh.nextAnalyzeInMs !== null) {
+      refreshAll();
       statusBar.update(getState());
     }
   }, 1000);

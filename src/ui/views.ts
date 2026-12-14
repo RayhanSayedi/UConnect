@@ -4,8 +4,6 @@ import { IndexStatus } from '../clangd/indexMonitor';
 import { BuildHistoryEntry } from './commands';
 import { RequirementCheck, RequirementStatus } from '../toolchain/requirements';
 
-export type UcSection = 'overview' | 'indexing' | 'engine' | 'toolchain' | 'build' | 'logs';
-
 export interface UcTreeItem extends vscode.TreeItem {
   children?: UcTreeItem[];
 }
@@ -48,15 +46,20 @@ function item(label: string, opts: Partial<UcTreeItem> = {}): UcTreeItem {
   return it;
 }
 
-function section(label: string, children: UcTreeItem[]): UcTreeItem {
-  const s = item(label, { collapsibleState: vscode.TreeItemCollapsibleState.Expanded }) as UcTreeItem;
+function section(label: string, children: UcTreeItem[], icon?: vscode.ThemeIcon): UcTreeItem {
+  const s = item(label, {
+    collapsibleState: vscode.TreeItemCollapsibleState.Expanded,
+    iconPath: icon,
+  }) as UcTreeItem;
   s.children = children;
   return s;
 }
 
-function kv(label: string, value: string | undefined | null, opts: Partial<UcTreeItem> = {}): UcTreeItem | null {
-  if (value === undefined || value === null || value === '') return null;
-  return item(`${label}: ${value}`, opts);
+function action(label: string, command: string, args?: unknown[], icon?: string): UcTreeItem {
+  return item(label, {
+    command: { command, title: label, arguments: args },
+    iconPath: icon ? new vscode.ThemeIcon(icon) : undefined,
+  });
 }
 
 function issueIcon(sev: EnvIssue['severity']): vscode.ThemeIcon {
@@ -67,14 +70,42 @@ function issueIcon(sev: EnvIssue['severity']): vscode.ThemeIcon {
   }
 }
 
+function statusIcon(status: 'ok' | 'warn' | 'bad' | 'muted'): vscode.ThemeIcon {
+  switch (status) {
+    case 'ok': return new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.green'));
+    case 'warn': return new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.orange'));
+    case 'bad': return new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.red'));
+    default: return new vscode.ThemeIcon('circle-outline', new vscode.ThemeColor('disabledForeground'));
+  }
+}
+
+function bar(done: number, total: number, width = 10): string {
+  if (total <= 0) return '';
+  const filled = Math.round((done / total) * width);
+  return '▓'.repeat(filled) + '░'.repeat(width - filled);
+}
+
+function fmtBytes(mb: number): string {
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(0)} MB`;
+}
+
+function ago(ts: number | null | undefined): string {
+  if (!ts) return '';
+  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
+}
+
+/**
+ * Single consolidated tree view — the native (zero-extra-process) panel.
+ * Layout: status rows up top (project/engine/clangd/compdb/UHT/requirements),
+ * then Indexes / Build / Issues / Logs sections. Actions live as expandable
+ * children so rows stay one line each.
+ */
 export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem> {
   private readonly emitter = new vscode.EventEmitter<UcTreeItem | undefined>();
   readonly onDidChangeTreeData = this.emitter.event;
 
-  constructor(
-    private readonly section: UcSection,
-    private readonly getState: () => ViewState,
-  ) {}
+  constructor(private readonly getState: () => ViewState) {}
 
   refresh(): void {
     this.emitter.fire(undefined);
@@ -88,304 +119,225 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
     if (element) return element.children ?? [];
     const state = this.getState();
     const snap = state.snapshot;
-    switch (this.section) {
-      case 'overview': return this.overview(state, snap);
-      case 'indexing': return this.indexing(state, snap);
-      case 'engine': return this.engine(state, snap);
-      case 'toolchain': return this.toolchain(state, snap);
-      case 'build': return this.build(state, snap);
-      case 'logs': return this.logs(state, snap);
-    }
+    if (!snap) return [item('Refreshing environment…', { iconPath: new vscode.ThemeIcon('sync~spin') })];
+    return [
+      ...this.statusRows(state, snap),
+      ...this.indexSection(state, snap),
+      ...this.buildSection(state, snap),
+      ...this.issueSection(state, snap),
+      this.logSection(),
+    ];
   }
 
-  private overview(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
-    if (!snap) return [item('Refreshing environment…')];
-    const children: UcTreeItem[] = [];
+  // ── Status rows (no wrapper section — they ARE the header) ──────
 
+  private statusRows(state: ViewState, snap: EnvSnapshot): UcTreeItem[] {
+    const rows: UcTreeItem[] = [];
     const proj = snap.project;
-    children.push(section('Project', [
-      item(proj ? proj.name : 'No Unreal project detected', {
-        description: proj ? proj.projectDir : undefined,
-        iconPath: proj ? new vscode.ThemeIcon('folder') : new vscode.ThemeIcon('warning'),
-        tooltip: proj?.uprojectPath,
-      }),
-    ]));
+    rows.push(item(proj ? proj.name : 'No Unreal project', {
+      description: proj ? 'project' : 'open a .uproject folder',
+      iconPath: new vscode.ThemeIcon('root-folder'),
+      tooltip: proj ? `${proj.projectDir}\n${proj.uprojectPath}` : undefined,
+    }));
 
     const eng = snap.engine;
-    children.push(section('Unreal Engine', [
-      item(eng ? `UE ${eng.version}` : 'No engine selected', {
-        description: eng ? eng.rootPath : undefined,
-        iconPath: new vscode.ThemeIcon('server'),
-        tooltip: eng ? `Source: ${eng.source}` : undefined,
-        command: { command: 'uconnect.selectEngine', title: 'Select Engine' },
-      }),
-    ]));
+    rows.push(item(`Engine — UE ${eng?.version ?? 'none'}`, {
+      description: eng?.rootPath,
+      iconPath: new vscode.ThemeIcon('settings-gear'),
+      tooltip: eng ? `Source: ${eng.source}` : 'No engine selected',
+      children: [action('Select Unreal Engine…', 'uconnect.selectEngine', undefined, 'folder-opened')],
+      collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
+    }));
+
+    const cd = snap.clangd;
+    const cs = state.clangdState;
+    const cIcon = cs === 'running' ? statusIcon('ok') : cs === 'error' ? statusIcon('bad') : statusIcon('muted');
+    rows.push(item(`clangd — ${cd?.version ?? 'not detected'}`, {
+      description: cs + (state.clangdError ? ` · ${state.clangdError}` : ''),
+      iconPath: cIcon,
+      tooltip: cd?.path,
+      children: [
+        action('Restart clangd', 'uconnect.restartClangd', undefined, 'refresh'),
+        action('clangd Status', 'uconnect.clangdStatus', undefined, 'info'),
+      ],
+      collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
+    }));
 
     const db = snap.compDb;
-    children.push(section('Compilation Database', [
-      item(db ? `${db.entryCount} translation units` : 'Not found', {
-        description: db ? db.path : 'Run Generate Compilation Database',
-        iconPath: new vscode.ThemeIcon(db ? 'database' : 'warning'),
-        tooltip: db ? `Source: ${db.source}` : undefined,
-        command: db ? undefined : { command: 'uconnect.generateCompilationDatabase', title: 'Generate' },
-      }),
-    ]));
-
-    const issues = snap.issues;
-    if (issues.length > 0) {
-      children.push(section(`Issues (${issues.length})`, issues.map((iss) => {
-        const it = item(iss.message, {
-          iconPath: issueIcon(iss.severity),
-          tooltip: `${iss.area}: ${iss.message}`,
-        });
-        if (iss.actionCommand) {
-          it.command = { command: iss.actionCommand, title: 'Fix' };
-        }
-        return it;
-      })));
-    }
-
-    children.push(item(`Snapshot computed in ${snap.elapsedMs}ms`, {
-      iconPath: new vscode.ThemeIcon('watch'),
+    rows.push(item(`Compilation DB — ${db ? `${db.entryCount} TUs` : 'missing'}`, {
+      description: db ? db.source + (db.managed ? ' · managed' : '') : 'generate required',
+      iconPath: new vscode.ThemeIcon(db ? 'database' : 'warning'),
+      tooltip: db?.path,
+      children: db ? [] : [action('Generate Compilation Database', 'uconnect.generateCompilationDatabase', undefined, 'database')],
+      collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
     }));
-    return children;
-  }
 
-  private requirementIcon(status: RequirementStatus): vscode.ThemeIcon {
-    switch (status) {
-      case 'ok': return new vscode.ThemeIcon('check', new vscode.ThemeColor('charts.green'));
-      case 'missing': return new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red'));
-      case 'warn': return new vscode.ThemeIcon('warning', new vscode.ThemeColor('charts.orange'));
-      default: return new vscode.ThemeIcon('info', new vscode.ThemeColor('charts.blue'));
-    }
-  }
-
-  private indexing(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
-    const items: UcTreeItem[] = [];
-
-    // ── Requirements ──────────────────────────────────────────────
-    items.push(section('Requirements', state.requirements.map((r) => {
-      const it = item(r.label, {
-        iconPath: this.requirementIcon(r.status),
-        description: r.status === 'ok' ? undefined : r.status,
-        tooltip: r.detail,
-      });
-      if (r.fixCommand) {
-        it.command = { command: r.fixCommand, title: `Fix: ${r.label}` };
-      }
-      return it;
-    })));
-
-    // ── Game index (clangd background shards) ─────────────────────
-    const idx = state.index;
-    const gameChildren: UcTreeItem[] = [];
-    if (idx && idx.fileCount > 0) {
-      gameChildren.push(item(idx.indexing ? 'Indexing…' : 'Idle', {
-        description: `${idx.fileCount} files`,
-        iconPath: new vscode.ThemeIcon(idx.indexing ? 'sync~spin' : 'check'),
-      }));
-    } else {
-      gameChildren.push(item('No index shards yet', { iconPath: new vscode.ThemeIcon('circle-outline') }));
-    }
-    gameChildren.push(item('Rebuild Game Index', {
-      command: { command: 'uconnect.rebuildGameIndex', title: 'Rebuild' },
-      iconPath: new vscode.ThemeIcon('refresh'),
-    }));
-    items.push(section('Game Index (project)', gameChildren));
-
-    // ── Generated headers (UHT staleness) ─────────────────────────
     const gh = state.generatedHeaders;
-    const ghChildren: UcTreeItem[] = [];
-    if (gh && gh.trackedCount > 0) {
-      const label = gh.uhtRunning ? 'Refreshing…'
-        : gh.staleCount > 0 ? `${gh.staleCount} stale`
-        : 'Up to date';
-      ghChildren.push(item(label, {
-        description: `${gh.trackedCount === 1 ? '1 header tracked' : `${gh.trackedCount} headers tracked`}`,
-        iconPath: new vscode.ThemeIcon(gh.uhtRunning ? 'sync~spin' : gh.staleCount > 0 ? 'warning' : 'check'),
-        tooltip: gh.lastRunAt
-          ? `Last UHT run: ${new Date(gh.lastRunAt).toLocaleTimeString()} (${gh.lastRunOk ? 'ok' : 'failed'})`
-          : 'No UHT run yet',
-      }));
-    } else {
-      ghChildren.push(item('No headers analyzed yet', { iconPath: new vscode.ThemeIcon('circle-outline') }));
-    }
-    ghChildren.push(item('Regenerate Generated Headers (UHT)', {
-      command: { command: 'uconnect.regenerateGeneratedHeaders', title: 'UHT' },
-      iconPath: new vscode.ThemeIcon('tools'),
+    const ghLabel = !gh || gh.trackedCount === 0 ? 'Generated headers — none'
+      : gh.uhtRunning ? 'Generated headers — refreshing…'
+      : gh.staleCount > 0 ? `Generated headers — ${gh.staleCount} stale`
+      : 'Generated headers — fresh';
+    rows.push(item(ghLabel, {
+      description: gh ? `${gh.trackedCount} tracked${gh.lastRunAt ? ` · ${ago(gh.lastRunAt)}` : ''}` : undefined,
+      iconPath: new vscode.ThemeIcon(gh?.uhtRunning ? 'sync~spin' : gh && gh.staleCount > 0 ? 'warning' : gh && gh.trackedCount > 0 ? 'check' : 'circle-outline'),
+      tooltip: gh?.lastRunOk === false ? 'Last UHT run failed' : undefined,
+      children: [action('Regenerate Generated Headers (UHT)', 'uconnect.regenerateGeneratedHeaders', undefined, 'tools')],
+      collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
     }));
-    items.push(section('Generated Headers', ghChildren));
 
-    // ── Engine index (shared static .idx via --index-file) ────────
-    const ei = snap?.engineIndex ?? null;
-    const engChildren: UcTreeItem[] = [];
-    if (state.engineIndexBuilding) {
-      const b = state.engineIndexBuilding;
-      engChildren.push(item(b.paused ? 'Paused…' : 'Building…', {
-        description: b.total > 0 ? `${b.done}/${b.total} TUs` : 'starting',
-        iconPath: new vscode.ThemeIcon(b.paused ? 'debug-pause' : 'sync~spin'),
-      }));
-      engChildren.push(item(b.paused ? 'Resume Engine Index' : 'Pause Engine Index', {
-        command: { command: b.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex', title: 'Pause/Resume' },
-        iconPath: new vscode.ThemeIcon(b.paused ? 'play' : 'debug-pause'),
-      }));
-      engChildren.push(item('Stop Engine Index', {
-        command: { command: 'uconnect.stopEngineIndex', title: 'Stop' },
-        iconPath: new vscode.ThemeIcon('debug-stop'),
-      }));
-    } else if (ei) {
-      const stateLabel = ei.state === 'ready' ? 'Ready' : ei.state === 'stale' ? 'Stale' : 'Not built';
-      const sizeMb = ei.sizeBytes > 0 ? ` — ${(ei.sizeBytes / 1024 / 1024).toFixed(0)} MB` : '';
-      const built = ei.builtAt ? ` — built ${new Date(ei.builtAt).toLocaleDateString()}` : '';
-      engChildren.push(item(stateLabel, {
-        description: `${ei.headerCount ?? '?'} headers${sizeMb}${built}`,
-        iconPath: new vscode.ThemeIcon(ei.state === 'ready' ? 'check' : ei.state === 'stale' ? 'warning' : 'circle-outline'),
-        tooltip: ei.idxPath,
-      }));
-    } else {
-      engChildren.push(item('No engine resolved', { iconPath: new vscode.ThemeIcon('warning') }));
-    }
-    engChildren.push(item(ei?.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index', {
-      command: { command: 'uconnect.buildEngineIndex', title: 'Build' },
-      iconPath: new vscode.ThemeIcon('database'),
-    }));
-    if (ei && ei.state !== 'missing') {
-      engChildren.push(item('Reveal Index File', {
-        command: { command: 'revealFileInOS', title: 'Reveal', arguments: [vscode.Uri.file(ei.idxPath)] },
-        iconPath: new vscode.ThemeIcon('folder-opened'),
-      }));
-    }
-    items.push(section('Engine Index (shared static)', engChildren));
-
-    // ── Declaration index (type-name completion) ──────────────────
-    const declChildren: UcTreeItem[] = [];
-    declChildren.push(item(state.declIndexStats ? `${state.declIndexStats.count} symbols` : 'Not ready', {
-      iconPath: new vscode.ThemeIcon('symbol-class'),
-      tooltip: 'Lightweight header-declaration index powering type-name completion (engine + project).',
-    }));
-    declChildren.push(item('Rebuild Declaration Index', {
-      command: { command: 'uconnect.rebuildDeclIndex', title: 'Rebuild' },
-      iconPath: new vscode.ThemeIcon('refresh'),
-    }));
-    items.push(section('Declaration Index', declChildren));
-
-    return items;
-  }
-
-  private engine(_state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
-    if (!snap) return [item('Refreshing…')];
-    const eng = snap.engine;
-    const items: UcTreeItem[] = [];
-    items.push(item('Actions', {
-      collapsibleState: vscode.TreeItemCollapsibleState.Expanded,
-      children: [
-        item('Select Unreal Engine…', { command: { command: 'uconnect.selectEngine', title: 'Select Engine' }, iconPath: new vscode.ThemeIcon('folder-opened') }),
-        item('Generate Compilation Database', { command: { command: 'uconnect.generateCompilationDatabase', title: 'Generate' }, iconPath: new vscode.ThemeIcon('database') }),
-      ],
-    }));
-    if (!eng) {
-      items.push(item('No engine resolved', { iconPath: new vscode.ThemeIcon('warning') }));
-      return items;
-    }
-    items.push(section('Selected Engine', [
-      kv('Root', eng.rootPath, { iconPath: new vscode.ThemeIcon('root-folder') })!,
-      kv('Version', eng.version, { iconPath: new vscode.ThemeIcon('tag') })!,
-      kv('Discovery source', eng.source),
-      kv('Changelist', eng.changelist?.toString()),
-    ].filter(Boolean) as UcTreeItem[]));
-    // UBT / generator paths aren't in EnvSnapshot yet; show issues related to engine.
-    const engineIssues = snap.issues.filter((i) => i.area === 'engine' || i.area === 'ubt');
-    if (engineIssues.length) {
-      items.push(section('Engine Issues', engineIssues.map((i) => item(i.message, { iconPath: issueIcon(i.severity) }))));
-    }
-    return items;
-  }
-
-  private toolchain(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
-    const items: UcTreeItem[] = [];
-    const cd = snap?.clangd ?? null;
-    items.push(section('clangd', [
-      item(cd ? `${cd.version}` : 'Not detected', {
-        description: cd?.path,
-        iconPath: new vscode.ThemeIcon(state.clangdState === 'running' ? 'pass' : state.clangdState === 'error' ? 'error' : 'circle-outline'),
+    const badReqs = state.requirements.filter((r) => r.status !== 'ok');
+    rows.push(item(`Requirements — ${badReqs.length ? `${badReqs.length} need attention` : 'all ok'}`, {
+      iconPath: statusIcon(badReqs.length ? 'warn' : 'ok'),
+      children: badReqs.map((r) => {
+        const it = item(`${r.label} — ${r.status}`, {
+          iconPath: new vscode.ThemeIcon(r.status === 'missing' ? 'error' : 'warning', new vscode.ThemeColor(r.status === 'missing' ? 'charts.red' : 'charts.orange')),
+          description: r.detail,
+          tooltip: r.detail,
+        });
+        if (r.fixCommand) it.command = { command: r.fixCommand, title: `Fix: ${r.label}` };
+        return it;
       }),
-      kv('State', state.clangdState),
-      state.clangdState === 'error' && state.clangdError ? item(`Last error: ${state.clangdError}`, { iconPath: new vscode.ThemeIcon('error') }) : null,
-      item('Restart clangd', { command: { command: 'uconnect.restartClangd', title: 'Restart' }, iconPath: new vscode.ThemeIcon('refresh') }),
-      item('clangd Status', { command: { command: 'uconnect.clangdStatus', title: 'Status' }, iconPath: new vscode.ThemeIcon('info') }),
-    ].filter(Boolean) as UcTreeItem[]));
+      collapsibleState: badReqs.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+    }));
+    return rows;
+  }
 
-    if (snap?.compDb) {
-      items.push(section('Compilation Database', [
-        kv('Path', snap.compDb.path)!,
-        kv('Entries', String(snap.compDb.entryCount)),
-        kv('Source', snap.compDb.source),
-        kv('Managed', snap.compDb.managed ? 'yes' : 'no'),
-      ].filter(Boolean) as UcTreeItem[]));
-    }
+  // ── Indexes ─────────────────────────────────────────────────────
+
+  private indexSection(state: ViewState, snap: EnvSnapshot): UcTreeItem[] {
+    const rows: UcTreeItem[] = [];
 
     const idx = state.index;
-    if (idx && idx.fileCount > 0) {
-      items.push(section('Project Index (clangd shards)', [
-        item(idx.indexing ? 'Indexing…' : 'Idle', {
-          description: `${idx.fileCount} files`,
-          iconPath: new vscode.ThemeIcon(idx.indexing ? 'sync~spin' : 'check'),
-        }),
-      ]));
-    }
-    return items;
-  }
-
-  private build(state: ViewState, snap: EnvSnapshot | null): UcTreeItem[] {
-    const items: UcTreeItem[] = [];
-    items.push(item('Actions', {
-      collapsibleState: vscode.TreeItemCollapsibleState.Expanded,
-      children: [
-        item('Build Editor', {
-          command: { command: 'uconnect.buildEditor', title: 'Build Editor' },
-          iconPath: new vscode.ThemeIcon('tools'),
-          description: state.isBuilding ? 'running…' : undefined,
-        }),
-        item('Build Game', {
-          command: { command: 'uconnect.buildGame', title: 'Build Game' },
-          iconPath: new vscode.ThemeIcon('tools'),
-        }),
-        item('Refresh Targets', { command: { command: 'uconnect.refreshEnvironment', title: 'Refresh' }, iconPath: new vscode.ThemeIcon('refresh') }),
-      ],
+    const gDesc = idx
+      ? (idx.indexing ? `indexing… ${idx.fileCount} files` : `${idx.fileCount} files`)
+      : 'no shards';
+    rows.push(item(`Game index — ${gDesc}`, {
+      iconPath: new vscode.ThemeIcon(idx?.indexing ? 'sync~spin' : 'package'),
+      children: [action('Rebuild Game Index', 'uconnect.rebuildGameIndex', undefined, 'refresh')],
+      collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
     }));
 
+    const ei = snap.engineIndex ?? null;
+    const eb = state.engineIndexBuilding;
+    let eLabel: string;
+    let eIcon: vscode.ThemeIcon;
+    let eChildren: UcTreeItem[];
+    if (eb) {
+      const pct = eb.total > 0 ? Math.round((eb.done / eb.total) * 100) : 0;
+      eLabel = `Engine index — ${eb.paused ? 'paused' : bar(eb.done, eb.total) + ` ${pct}%`}`;
+      eIcon = new vscode.ThemeIcon(eb.paused ? 'debug-pause' : 'sync~spin');
+      eChildren = [
+        action(eb.paused ? 'Resume Engine Index' : 'Pause Engine Index', eb.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex', undefined, eb.paused ? 'play' : 'debug-pause'),
+        action('Stop Engine Index', 'uconnect.stopEngineIndex', undefined, 'debug-stop'),
+      ];
+    } else if (ei) {
+      const st = ei.state === 'ready' ? 'ready' : ei.state === 'stale' ? 'stale' : 'not built';
+      const size = ei.sizeBytes > 0 ? ` · ${fmtBytes(ei.sizeBytes / 1024 / 1024)}` : '';
+      const hdrs = ei.headerCount != null ? ` · ${ei.headerCount.toLocaleString()} headers` : '';
+      eLabel = `Engine index — ${st}${size}${hdrs}`;
+      eIcon = statusIcon(ei.state === 'ready' ? 'ok' : ei.state === 'stale' ? 'warn' : 'muted');
+      eChildren = [
+        action(ei.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index', 'uconnect.buildEngineIndex', undefined, 'database'),
+        ...(ei.state !== 'missing' ? [action('Reveal Index File', 'revealFileInOS', [vscode.Uri.file(ei.idxPath)], 'folder-opened')] : []),
+      ];
+    } else {
+      eLabel = 'Engine index — no engine';
+      eIcon = statusIcon('muted');
+      eChildren = [];
+    }
+    rows.push(item(eLabel, {
+      iconPath: eIcon,
+      tooltip: ei?.idxPath,
+      children: eChildren,
+      collapsibleState: eChildren.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+    }));
+
+    rows.push(item(`Declaration index — ${state.declIndexStats ? `${state.declIndexStats.count.toLocaleString()} symbols` : 'not ready'}`, {
+      iconPath: new vscode.ThemeIcon('symbol-class'),
+      tooltip: 'Header-declaration index powering type-name completion.',
+      children: [action('Rebuild Declaration Index', 'uconnect.rebuildDeclIndex', undefined, 'refresh')],
+      collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
+    }));
+
+    return [section('Indexes', rows, new vscode.ThemeIcon('list-tree'))];
+  }
+
+  // ── Build ───────────────────────────────────────────────────────
+
+  private buildSection(state: ViewState, snap: EnvSnapshot): UcTreeItem[] {
+    const rows: UcTreeItem[] = [
+      action('Build Editor', 'uconnect.buildEditor', undefined, 'tools'),
+      action('Build Game', 'uconnect.buildGame', undefined, 'tools'),
+      action('Refresh Environment & Targets', 'uconnect.refreshEnvironment', undefined, 'refresh'),
+    ];
+    if (state.isBuilding) {
+      rows[0]!.description = 'running…';
+    }
     if (state.lastBuildResult) {
-      items.push(item(`Last build: ${state.lastBuildResult}`, { iconPath: new vscode.ThemeIcon('check') }));
+      rows.push(item(`Last build — ${state.lastBuildResult}`, {
+        iconPath: new vscode.ThemeIcon('check', new vscode.ThemeColor('charts.green')),
+      }));
     }
     if (state.buildHistory.length > 0) {
-      items.push(section('Recent Builds', state.buildHistory.map((h) =>
-        item(`${h.target} — ${h.result} (${(h.durationMs / 1000).toFixed(1)}s)`, {
-          description: new Date(h.at).toLocaleTimeString(),
-          iconPath: new vscode.ThemeIcon(h.result === 'success' ? 'check' : h.result === 'cancelled' ? 'debug-disconnect' : 'error'),
-        })
-      )));
+      rows.push(item('Recent builds', {
+        iconPath: new vscode.ThemeIcon('history'),
+        children: state.buildHistory.slice(0, 5).map((h) => item(
+          `${h.target} — ${h.result} (${(h.durationMs / 1000).toFixed(1)}s)`,
+          {
+            description: new Date(h.at).toLocaleTimeString(),
+            iconPath: new vscode.ThemeIcon(h.result === 'success' ? 'check' : h.result === 'cancelled' ? 'debug-disconnect' : 'error',
+              new vscode.ThemeColor(h.result === 'success' ? 'charts.green' : 'charts.red')),
+          },
+        )),
+        collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
+      }));
     }
-
-    const targets = snap?.buildTargets ?? [];
-    if (targets.length === 0) {
-      items.push(item('No build targets discovered', { iconPath: new vscode.ThemeIcon('info') }));
-    } else {
-      items.push(section(`Targets (${targets.length})`, targets.map((t) =>
-        item(t.name, {
+    const targets = snap.buildTargets ?? [];
+    if (targets.length > 0) {
+      rows.push(item(`Targets (${targets.length})`, {
+        iconPath: new vscode.ThemeIcon('symbol-class'),
+        children: targets.map((t) => item(t.name, {
           description: t.kind + (t.isPrimary ? ' (primary)' : ''),
           iconPath: new vscode.ThemeIcon(t.kind === 'editor' ? 'edit' : 'package'),
-        })
-      )));
+        })),
+        collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
+      }));
     }
-    return items;
+    return [section('Build', rows, new vscode.ThemeIcon('tools'))];
   }
 
-  private logs(_state: ViewState, _snap: EnvSnapshot | null): UcTreeItem[] {
-    return [
-      item('UConnect (main log)', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect'] }, iconPath: new vscode.ThemeIcon('output') }),
-      item('UConnect clangd', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect clangd'] }, iconPath: new vscode.ThemeIcon('output') }),
-      item('UConnect Build', { command: { command: 'uconnect.openLogs', title: 'Open Logs', arguments: ['UConnect Build'] }, iconPath: new vscode.ThemeIcon('output') }),
-      item('Show Diagnostics', { command: { command: 'uconnect.showDiagnostics', title: 'Diagnostics' }, iconPath: new vscode.ThemeIcon('list-unordered') }),
-    ];
+  // ── Issues (only when something's wrong) ────────────────────────
+
+  private issueSection(state: ViewState, snap: EnvSnapshot): UcTreeItem[] {
+    const issues: UcTreeItem[] = snap.issues.map((iss) => {
+      const it = item(iss.message, {
+        iconPath: issueIcon(iss.severity),
+        tooltip: `${iss.area}: ${iss.message}`,
+      });
+      if (iss.actionCommand) it.command = { command: iss.actionCommand, title: 'Fix' };
+      return it;
+    });
+    for (const r of state.requirements.filter((r) => r.status !== 'ok')) {
+      const it = item(`Requirement: ${r.label} — ${r.status}`, {
+        iconPath: new vscode.ThemeIcon(r.status === 'missing' ? 'error' : 'warning', new vscode.ThemeColor(r.status === 'missing' ? 'charts.red' : 'charts.orange')),
+        description: r.detail,
+        tooltip: r.detail,
+      });
+      if (r.fixCommand) it.command = { command: r.fixCommand, title: `Fix: ${r.label}` };
+      issues.push(it);
+    }
+    if (!issues.length) return [];
+    return [section(`Issues (${issues.length})`, issues, new vscode.ThemeIcon('warning', new vscode.ThemeColor('charts.orange')))];
+  }
+
+  // ── Logs ────────────────────────────────────────────────────────
+
+  private logSection(): UcTreeItem {
+    return section('Logs', [
+      action('UConnect log', 'uconnect.openLogs', ['UConnect'], 'output'),
+      action('clangd log', 'uconnect.openLogs', ['UConnect clangd'], 'output'),
+      action('Build log', 'uconnect.openLogs', ['UConnect Build'], 'output'),
+      action('Show Diagnostics', 'uconnect.showDiagnostics', undefined, 'list-unordered'),
+    ], new vscode.ThemeIcon('output'));
   }
 }

@@ -43,6 +43,8 @@ export interface StalenessResult {
   verdict: StalenessVerdict;
   sites: ReflectionSite[];
   staleSites: StaleSite[];
+  /** UFUNCTION names whose `exec<Name>` thunk is absent from generated.h. */
+  missingFunctions: string[];
   /** CURRENT_FILE_ID value parsed from the generated header, if any. */
   fileId: string | null;
   reason?: string;
@@ -200,22 +202,86 @@ export function expectedThunkName(fileId: string, line: number, suffix: ThunkSuf
   return `${fileId}_${line}_${suffix}`;
 }
 
+const UFUNC_RE = /\bUFUNCTION\s*\(/g;
+/** Identifiers followed by `(` that are never a declared function name. */
+const UFUNC_NOT_NAMES = new Set([
+  'noexcept', 'decltype', 'sizeof', 'alignof', 'typeof', 'static_assert',
+  'if', 'for', 'while', 'switch', 'return', 'co_await', 'co_yield',
+  'co_return', 'new', 'delete', 'throw', 'UFUNCTION',
+]);
+
+/**
+ * Extract declared function names from UFUNCTION(...) decls in a header.
+ * UFUNCTIONs are line-keyed-thunk-free, but every one gets an
+ * `exec<Name>` thunk in .generated.h — a name missing there means UHT
+ * hasn't run since the decl was added.
+ */
+export function scanUfunctionNames(text: string): string[] {
+  const masked = maskNonCode(text);
+  const names: string[] = [];
+  const seen = new Set<string>();
+  UFUNC_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = UFUNC_RE.exec(masked)) !== null) {
+    // Skip the macro's own (...) argument list.
+    let i = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (; i < masked.length; i++) {
+      if (masked[i] === '(') depth++;
+      else if (masked[i] === ')') {
+        depth--;
+        if (depth === 0) { close = i; break; }
+      }
+    }
+    if (close < 0) continue;
+    // First `name(` after the macro args is the declared function —
+    // keywords like noexcept(/decltype( are skipped.
+    const window = masked.slice(close + 1, close + 601);
+    const nm = /([A-Za-z_]\w*)\s*\(/g;
+    let nm2: RegExpExecArray | null;
+    while ((nm2 = nm.exec(window)) !== null) {
+      const cand = nm2[1]!;
+      if (!UFUNC_NOT_NAMES.has(cand) && !seen.has(cand)) {
+        seen.add(cand);
+        names.push(cand);
+        break;
+      }
+    }
+  }
+  return names;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Check whether the reflection sites in `headerText` are satisfied by the
  * FID_* defines in `generatedText` (null = no generated header found).
  */
 export function checkStaleness(headerText: string, generatedText: string | null): StalenessResult {
   const sites = scanReflectionSites(headerText);
+  const missingFunctions =
+    generatedText === null
+      ? []
+      : scanUfunctionNames(headerText).filter(
+          (n) => !new RegExp(`\\bexec${escapeRegExp(n)}\\b`).test(generatedText),
+        );
   // No line-keyed thunks -> nothing can drift, regardless of .generated.h.
   if (sites.length === 0) {
-    return { verdict: 'fresh', sites, staleSites: [], fileId: null, reason: 'no reflection sites' };
+    return {
+      verdict: missingFunctions.length > 0 ? 'stale' : 'fresh',
+      sites, staleSites: [], missingFunctions, fileId: null,
+      reason: 'no reflection sites',
+    };
   }
   if (generatedText === null) {
-    return { verdict: 'missing', sites, staleSites: [], fileId: null, reason: 'no .generated.h found' };
+    return { verdict: 'missing', sites, staleSites: [], missingFunctions: [], fileId: null, reason: 'no .generated.h found' };
   }
   const parsed = parseGeneratedHeader(generatedText);
   if (!parsed.fileId) {
-    return { verdict: 'unverifiable', sites, staleSites: [], fileId: null, reason: 'no CURRENT_FILE_ID in .generated.h' };
+    return { verdict: 'unverifiable', sites, staleSites: [], missingFunctions, fileId: null, reason: 'no CURRENT_FILE_ID in .generated.h' };
   }
   const staleSites: StaleSite[] = [];
   for (const site of sites) {
@@ -225,9 +291,10 @@ export function checkStaleness(headerText: string, generatedText: string | null)
     }
   }
   return {
-    verdict: staleSites.length > 0 ? 'stale' : 'fresh',
+    verdict: staleSites.length > 0 || missingFunctions.length > 0 ? 'stale' : 'fresh',
     sites,
     staleSites,
+    missingFunctions,
     fileId: parsed.fileId,
   };
 }
@@ -292,6 +359,7 @@ export function analyzeHeader(headerText: string, candidates: GeneratedHeaderMat
   }
   const allSites = scanReflectionSites(headerText);
   const staleSites: StaleSite[] = [];
+  const missingFunctions = new Set<string>();
   const checkedTargets: string[] = [];
   let sawUnverifiable = false;
   let sawMissing = false;
@@ -300,7 +368,8 @@ export function analyzeHeader(headerText: string, candidates: GeneratedHeaderMat
     const r = checkStaleness(headerText, text);
     if (cand.targetName) checkedTargets.push(cand.targetName);
     if (r.verdict === 'stale') staleSites.push(...r.staleSites);
-    else if (r.verdict === 'unverifiable') sawUnverifiable = true;
+    for (const fn of r.missingFunctions) missingFunctions.add(fn);
+    if (r.verdict === 'unverifiable') sawUnverifiable = true;
     else if (r.verdict === 'missing') sawMissing = true;
   }
   // De-duplicate stale sites (same line+macro reported once per target).
@@ -311,7 +380,7 @@ export function analyzeHeader(headerText: string, candidates: GeneratedHeaderMat
     seen.add(k);
     return true;
   });
-  const verdict: StalenessVerdict = deduped.length > 0 ? 'stale'
+  const verdict: StalenessVerdict = deduped.length > 0 || missingFunctions.size > 0 ? 'stale'
     : sawMissing ? 'missing'
     : sawUnverifiable ? 'unverifiable'
     : 'fresh';
@@ -319,6 +388,7 @@ export function analyzeHeader(headerText: string, candidates: GeneratedHeaderMat
     verdict,
     sites: allSites,
     staleSites: deduped,
+    missingFunctions: [...missingFunctions],
     fileId: candidates[0]?.fileId ?? null,
     checkedTargets,
   };

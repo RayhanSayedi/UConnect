@@ -2,7 +2,7 @@
   "name": "uconnect",
   "displayName": "UConnect",
   "description": "Unreal Engine-focused development environment: engine discovery, UBT builds, and managed clangd C++ intelligence.",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "publisher": "uconnect-dev",
   "license": "MIT",
   "engines": {
@@ -30,59 +30,188 @@
     "views": {
       "uconnect": [
         {
-          "id": "uconnect.overview",
-          "name": "Overview"
+          "id": "uconnect.dashboard",
+          "name": "UConnect",
+          "type": "webview",
+          "when": "config.uconnect.panelStyle == 'webview'"
         },
         {
-          "id": "uconnect.engine",
-          "name": "Unreal Engine"
-        },
-        {
-          "id": "uconnect.indexing",
-          "name": "Indexing"
-        },
-        {
-          "id": "uconnect.toolchain",
-          "name": "Toolchain"
-        },
-        {
-          "id": "uconnect.build",
-          "name": "Build"
-        },
-        {
-          "id": "uconnect.logs",
-          "name": "Logs"
+          "id": "uconnect.panel",
+          "name": "UConnect",
+          "when": "config.uconnect.panelStyle != 'webview'"
         }
       ]
     },
     "commands": [
-      { "command": "uconnect.refreshEnvironment", "title": "UConnect: Refresh Environment", "category": "UConnect" },
-      { "command": "uconnect.selectEngine", "title": "UConnect: Select Unreal Engine", "category": "UConnect" },
-      { "command": "uconnect.generateCompilationDatabase", "title": "UConnect: Generate Compilation Database", "category": "UConnect" },
-      { "command": "uconnect.restartClangd", "title": "UConnect: Restart clangd", "category": "UConnect" },
-      { "command": "uconnect.buildEditor", "title": "UConnect: Build Editor", "category": "UConnect" },
-      { "command": "uconnect.buildGame", "title": "UConnect: Build Game", "category": "UConnect" },
-      { "command": "uconnect.openLogs", "title": "UConnect: Open Logs", "category": "UConnect" },
-      { "command": "uconnect.showDiagnostics", "title": "UConnect: Show Diagnostics", "category": "UConnect" },
-      { "command": "uconnect.clangdStatus", "title": "UConnect: clangd Status", "category": "UConnect" },
-      { "command": "uconnect.showQuickPick", "title": "UConnect: Quick Pick", "category": "UConnect" },
-      { "command": "uconnect.installManagedClangd", "title": "UConnect: Install Managed clangd", "category": "UConnect" },
-      { "command": "uconnect.installClangdIndexer", "title": "UConnect: Install clangd-indexer", "category": "UConnect" },
-      { "command": "uconnect.buildEngineIndex", "title": "UConnect: Build Engine Index", "category": "UConnect" },
-      { "command": "uconnect.pauseEngineIndex", "title": "UConnect: Pause Engine Index", "category": "UConnect" },
-      { "command": "uconnect.resumeEngineIndex", "title": "UConnect: Resume Engine Index", "category": "UConnect" },
-      { "command": "uconnect.stopEngineIndex", "title": "UConnect: Stop Engine Index", "category": "UConnect" },
-      { "command": "uconnect.rebuildGameIndex", "title": "UConnect: Rebuild Game Index", "category": "UConnect" },
-      { "command": "uconnect.rebuildDeclIndex", "title": "UConnect: Rebuild Declaration Index", "category": "UConnect" },
-      { "command": "uconnect.regenerateGeneratedHeaders", "title": "UConnect: Regenerate Generated Headers (UHT)", "category": "UConnect" },
-      { "command": "uconnect.applyTypeFix", "title": "UConnect: Apply Type Fix", "category": "UConnect" }
+      {
+        "command": "uconnect.refreshEnvironment",
+        "title": "UConnect: Refresh Environment",
+        "category": "UConnect",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "uconnect.selectEngine",
+        "title": "UConnect: Select Unreal Engine",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.generateCompilationDatabase",
+        "title": "UConnect: Generate Compilation Database",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.restartClangd",
+        "title": "UConnect: Restart clangd",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.buildEditor",
+        "title": "UConnect: Build Editor",
+        "category": "UConnect",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "uconnect.buildGame",
+        "title": "UConnect: Build Game",
+        "category": "UConnect",
+        "icon": "$(package)"
+      },
+      {
+        "command": "uconnect.openLogs",
+        "title": "UConnect: Open Logs",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.showDiagnostics",
+        "title": "UConnect: Show Diagnostics",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.clangdStatus",
+        "title": "UConnect: clangd Status",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.showQuickPick",
+        "title": "UConnect: Quick Pick",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.installManagedClangd",
+        "title": "UConnect: Install Managed clangd",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.installClangdIndexer",
+        "title": "UConnect: Install clangd-indexer",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.buildEngineIndex",
+        "title": "UConnect: Build Engine Index",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.pauseEngineIndex",
+        "title": "UConnect: Pause Engine Index",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.resumeEngineIndex",
+        "title": "UConnect: Resume Engine Index",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.stopEngineIndex",
+        "title": "UConnect: Stop Engine Index",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.rebuildGameIndex",
+        "title": "UConnect: Rebuild Game Index",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.rebuildDeclIndex",
+        "title": "UConnect: Rebuild Declaration Index",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.regenerateGeneratedHeaders",
+        "title": "UConnect: Regenerate Generated Headers (UHT)",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.applyTypeFix",
+        "title": "UConnect: Apply Type Fix",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.functionSync",
+        "title": "UConnect: Sync Function Pair",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.togglePanelStyle",
+        "title": "UConnect: Toggle Panel Style",
+        "category": "UConnect",
+        "icon": "$(layout)"
+      },
+      {
+        "command": "uconnect.openExtensionSettings",
+        "title": "UConnect: Open Extension Settings",
+        "category": "UConnect",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "uconnect.buildAndLaunchEditor",
+        "title": "UConnect: Build & Launch Editor",
+        "category": "UConnect",
+        "icon": "$(play)"
+      },
+      {
+        "command": "uconnect.launchEditor",
+        "title": "UConnect: Launch Editor",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.buildMenu",
+        "title": "UConnect: Build Options",
+        "category": "UConnect",
+        "icon": "$(chevron-down)"
+      },
+      {
+        "command": "uconnect.toggleBuildOptionsButton",
+        "title": "UConnect: Toggle Build Options Button",
+        "category": "UConnect"
+      }
     ],
     "configuration": {
       "title": "UConnect",
       "properties": {
+        "uconnect.panelStyle": {
+          "type": "string",
+          "enum": [
+            "webview",
+            "tree"
+          ],
+          "enumDescriptions": [
+            "Rich dashboard panel (custom HTML/CSS, ~45 MB extra memory)",
+            "Native tree view (zero extra memory, simpler styling)"
+          ],
+          "default": "webview",
+          "description": "Sidebar panel implementation. Webview offers the richest UI; tree uses native VS Code rows and costs no extra memory. Applies immediately."
+        },
+        "uconnect.showBuildOptionsButton": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show the \"Build Options\" (chevron) button in the editor title bar next to the UConnect build buttons. Off by default \u2014 enable if you use the build dropdown often."
+        },
         "uconnect.engineSearchPaths": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "description": "Additional directories to search for Unreal Engine installations. Each entry may be an engine root or a directory containing engine roots."
         },
@@ -115,9 +244,13 @@
         },
         "uconnect.clangdIndexPriority": {
           "type": "string",
-          "enum": ["background", "low", "normal"],
+          "enum": [
+            "background",
+            "low",
+            "normal"
+          ],
           "enumDescriptions": [
-            "Minimum priority — indexing uses idle CPU only, keeping the editor responsive (Rider-like)",
+            "Minimum priority \u2014 indexing uses idle CPU only, keeping the editor responsive (Rider-like)",
             "Reduced priority compared to interactive clangd work",
             "Same priority as interactive clangd work (fastest indexing, may stutter the editor)"
           ],
@@ -131,7 +264,10 @@
         },
         "uconnect.clangdHeaderInsertion": {
           "type": "string",
-          "enum": ["never", "iwyu"],
+          "enum": [
+            "never",
+            "iwyu"
+          ],
           "default": "never",
           "description": "clangd header insertion on completion accept. 'never' is recommended for Unreal: IWYU mode inserts includes for transitively-available headers and can place them after .generated.h, breaking UHT."
         },
@@ -179,7 +315,9 @@
         },
         "uconnect.clangdExtraFlags": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "description": "Additional flags appended to every entry in the UConnect-managed compilation database."
         },
@@ -190,7 +328,13 @@
         },
         "uconnect.buildConfiguration": {
           "type": "string",
-          "enum": ["Development", "Debug", "DebugGame", "Test", "Shipping"],
+          "enum": [
+            "Development",
+            "Debug",
+            "DebugGame",
+            "Test",
+            "Shipping"
+          ],
           "default": "Development",
           "description": "UnrealBuildTool build configuration."
         },
@@ -211,6 +355,28 @@
           "minimum": 0,
           "description": "Idle delay before restarting clangd after a successful UHT regeneration, so clangd is never bounced mid-keystroke. 0 restarts immediately."
         },
+        "uconnect.specifierValidation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Warn on unknown UE reflection-macro specifiers (UPROPERTY/UFUNCTION/UCLASS/USTRUCT arguments) and offer did-you-mean fixes. The specifier list targets UE5; disable if a different engine version reports false positives."
+        },
+        "uconnect.functionSync": {
+          "type": "string",
+          "enum": [
+            "disable",
+            "project",
+            "engine",
+            "all"
+          ],
+          "enumDescriptions": [
+            "No header/cpp function-pair lenses.",
+            "Only project source files (default).",
+            "Only engine source files.",
+            "Project and engine source files."
+          ],
+          "default": "project",
+          "description": "Show 'Implement in .cpp' / 'Declare in .h' CodeLens on functions missing their header/cpp counterpart."
+        },
         "uconnect.uhtTimeoutMs": {
           "type": "number",
           "default": 600000,
@@ -219,11 +385,51 @@
         },
         "uconnect.logLevel": {
           "type": "string",
-          "enum": ["trace", "debug", "info", "warn", "error"],
+          "enum": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
           "default": "info",
           "description": "UConnect log verbosity."
         }
       }
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "uconnect.refreshEnvironment",
+          "when": "(view == uconnect.dashboard || view == uconnect.panel)",
+          "group": "navigation"
+        },
+        {
+          "command": "uconnect.togglePanelStyle",
+          "when": "(view == uconnect.dashboard || view == uconnect.panel)",
+          "group": "navigation"
+        },
+        {
+          "command": "uconnect.openExtensionSettings",
+          "when": "(view == uconnect.dashboard || view == uconnect.panel)",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "uconnect.buildAndLaunchEditor",
+          "group": "navigation"
+        },
+        {
+          "command": "uconnect.buildEditor",
+          "group": "navigation"
+        },
+        {
+          "command": "uconnect.buildMenu",
+          "group": "navigation",
+          "when": "config.uconnect.showBuildOptionsButton"
+        }
+      ]
     }
   },
   "scripts": {
@@ -231,6 +437,7 @@
     "watch": "node esbuild.js --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "vscode:prepublish": "npm run compile",
     "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
