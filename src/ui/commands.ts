@@ -202,7 +202,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.openExtensionSettings', () =>
-    vscode.commands.executeCommand('workbench.action.openSettings', 'uconnect.panelStyle')));
+    vscode.commands.executeCommand('workbench.action.openSettings', '@ext:uconnect-dev.uconnect')));
 
   disposables.push(vscode.commands.registerCommand('uconnect.buildAndLaunchEditor', async () => {
     if (await runBuild(ctx, 'editor')) {

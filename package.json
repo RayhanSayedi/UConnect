@@ -417,7 +417,7 @@
       ],
       "editor/title": [
         {
-          "command": "uconnect.buildAndLaunchEditor",
+          "command": "uconnect.buildMenu",
           "group": "navigation"
         },
         {
@@ -425,9 +425,8 @@
           "group": "navigation"
         },
         {
-          "command": "uconnect.buildMenu",
-          "group": "navigation",
-          "when": "config.uconnect.showBuildOptionsButton"
+          "command": "uconnect.buildAndLaunchEditor",
+          "group": "navigation"
         }
       ]
     }
