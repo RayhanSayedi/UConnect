@@ -5,26 +5,44 @@ import * as path from 'path';
 export type EditorColorScheme =
   | 'default'
   | 'riderDark'
+  | 'riderLight'
+  | 'riderMelonDark'
+  | 'riderMelonLight'
   | 'githubDark'
+  | 'githubLight'
   | 'oneDark'
+  | 'oneLight'
   | 'monokai'
-  | 'solarizedDark';
+  | 'solarizedDark'
+  | 'solarizedLight';
 
 export const EDITOR_COLOR_SCHEMES: { id: EditorColorScheme; label: string; description: string }[] = [
   { id: 'default', label: 'Default', description: 'No custom code colors — use your theme as-is' },
-  { id: 'riderDark', label: 'Rider Dark', description: 'JetBrains-style palette: green comments, tan strings, teal functions' },
+  { id: 'riderDark', label: 'Rider Dark', description: 'JetBrains dark: green comments, tan strings, teal functions' },
+  { id: 'riderLight', label: 'Rider Light', description: 'JetBrains light: blue keywords, green functions — needs a light theme' },
+  { id: 'riderMelonDark', label: 'Rider Melon Dark', description: 'JetBrains variant: gray comments, cyan strings, light-green variables' },
+  { id: 'riderMelonLight', label: 'Rider Melon Light', description: 'JetBrains variant light — needs a light theme' },
   { id: 'githubDark', label: 'GitHub Dark', description: 'GitHub dark palette: warm keywords, periwinkle functions' },
+  { id: 'githubLight', label: 'GitHub Light', description: 'GitHub light palette — needs a light theme' },
   { id: 'oneDark', label: 'One Dark', description: 'Atom One Dark palette: purple keywords, blue functions' },
+  { id: 'oneLight', label: 'One Light', description: 'Atom One Light palette — needs a light theme' },
   { id: 'monokai', label: 'Monokai', description: 'Classic Monokai: pink keywords, green functions, cyan types' },
   { id: 'solarizedDark', label: 'Solarized Dark', description: 'Solarized dark: muted, low-contrast earthy palette' },
+  { id: 'solarizedLight', label: 'Solarized Light', description: 'Solarized light palette — needs a light theme' },
 ];
 
 const SCHEME_FILES: Record<Exclude<EditorColorScheme, 'default'>, string> = {
-  riderDark: 'uconnect-dark-token-colors.json',
-  githubDark: 'uconnect-github-dark-token-colors.json',
-  oneDark: 'uconnect-one-dark-token-colors.json',
-  monokai: 'uconnect-monokai-token-colors.json',
-  solarizedDark: 'uconnect-solarized-dark-token-colors.json',
+  riderDark: 'uconnect-rider-dark.json',
+  riderLight: 'uconnect-rider-light.json',
+  riderMelonDark: 'uconnect-rider-melon-dark.json',
+  riderMelonLight: 'uconnect-rider-melon-light.json',
+  githubDark: 'uconnect-github-dark.json',
+  githubLight: 'uconnect-github-light.json',
+  oneDark: 'uconnect-one-dark.json',
+  oneLight: 'uconnect-one-light.json',
+  monokai: 'uconnect-monokai.json',
+  solarizedDark: 'uconnect-solarized-dark.json',
+  solarizedLight: 'uconnect-solarized-light.json',
 };
 
 const APPLIED_KEY = 'uconnect.appliedEditorColors';

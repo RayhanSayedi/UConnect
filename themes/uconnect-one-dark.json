@@ -11,7 +11,7 @@
       {
         "scope": "punctuation.definition.comment",
         "settings": {
-          "foreground": "#5C6370",
+          "foreground": "#ABB2BF",
           "fontStyle": "italic"
         }
       },
@@ -31,7 +31,7 @@
       {
         "scope": "punctuation.definition.string",
         "settings": {
-          "foreground": "#98C379"
+          "foreground": "#ABB2BF"
         }
       },
       {
@@ -163,7 +163,7 @@
       {
         "scope": "punctuation.preprocessor",
         "settings": {
-          "foreground": "#C678DD"
+          "foreground": "#ABB2BF"
         }
       },
       {
@@ -229,7 +229,7 @@
       {
         "scope": "variable.preprocessor",
         "settings": {
-          "foreground": "#E5C07B"
+          "foreground": "#ABB2BF"
         }
       },
       {
@@ -265,7 +265,7 @@
       {
         "scope": "variable.function",
         "settings": {
-          "foreground": "#61AFEF"
+          "foreground": "#ABB2BF"
         }
       },
       {
@@ -284,14 +284,14 @@
       {
         "scope": "variable.other.constant",
         "settings": {
-          "foreground": "#D19A66",
+          "foreground": "#ABB2BF",
           "fontStyle": "bold"
         }
       },
       {
         "scope": "variable.other.enummember",
         "settings": {
-          "foreground": "#D19A66",
+          "foreground": "#ABB2BF",
           "fontStyle": "bold"
         }
       },
@@ -312,13 +312,13 @@
       {
         "scope": "variable.other.property",
         "settings": {
-          "foreground": "#D19A66"
+          "foreground": "#ABB2BF"
         }
       },
       {
         "scope": "variable.other.field",
         "settings": {
-          "foreground": "#D19A66"
+          "foreground": "#ABB2BF"
         }
       },
       {
@@ -342,7 +342,7 @@
       {
         "scope": "variable.other.member",
         "settings": {
-          "foreground": "#D19A66"
+          "foreground": "#ABB2BF"
         }
       },
       {
@@ -464,7 +464,7 @@
       {
         "scope": "punctuation.definition.tag",
         "settings": {
-          "foreground": "#E5C07B"
+          "foreground": "#ABB2BF"
         }
       },
       {
@@ -488,19 +488,19 @@
       {
         "scope": "invalid",
         "settings": {
-          "foreground": "#FF5647"
+          "foreground": "#E06C75"
         }
       },
       {
         "scope": "invalid.illegal",
         "settings": {
-          "foreground": "#FF5647"
+          "foreground": "#E06C75"
         }
       },
       {
         "scope": "invalid.broken",
         "settings": {
-          "foreground": "#FF5647"
+          "foreground": "#E06C75"
         }
       },
       {
@@ -706,7 +706,7 @@
       "*.readonly": "#D19A66",
       "*.defaultLibrary": "#C678DD",
       "*.deprecated": {
-        "foreground": "#808080",
+        "foreground": "#7F848E",
         "fontStyle": "lineThrough"
       }
     }

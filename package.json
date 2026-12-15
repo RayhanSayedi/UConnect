@@ -363,14 +363,20 @@
         },
       "uconnect.editorColorScheme": {
           "type": "string",
-          "enum": ["default", "riderDark", "githubDark", "oneDark", "monokai", "solarizedDark"],
+          "enum": ["default", "riderDark", "riderLight", "riderMelonDark", "riderMelonLight", "githubDark", "githubLight", "oneDark", "oneLight", "monokai", "solarizedDark", "solarizedLight"],
           "enumDescriptions": [
             "No custom code colors — your color theme is used as-is",
-            "Rider-style palette: green comments, tan strings, teal functions, purple types",
-            "GitHub dark palette: warm orange keywords, periwinkle functions, blue strings",
-            "Atom One Dark palette: purple keywords, blue functions, green strings",
-            "Classic Monokai: pink keywords, green functions, cyan types",
-            "Solarized dark: muted low-contrast earthy palette"
+            "JetBrains dark: green comments, tan strings, teal functions",
+            "JetBrains light: blue keywords, green functions — needs a light theme",
+            "JetBrains Melon dark variant: gray comments, cyan strings — needs dark theme",
+            "JetBrains Melon light variant — needs a light theme",
+            "GitHub dark palette — needs a dark theme",
+            "GitHub light palette — needs a light theme",
+            "Atom One Dark palette — needs a dark theme",
+            "Atom One Light palette — needs a light theme",
+            "Classic Monokai — needs a dark theme",
+            "Solarized dark — needs a dark theme",
+            "Solarized light — needs a light theme"
           ],
           "default": "default",
           "description": "Bundled code color scheme applied via editor token color customizations. Only affects syntax colors, never the workbench UI."
