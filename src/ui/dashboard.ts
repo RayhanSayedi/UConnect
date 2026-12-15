@@ -17,7 +17,8 @@ interface SourceEntry {
 
 /**
  * UConnect side-panel dashboard — the single UI surface. Three sections:
- *   Status — at-a-glance health tiles (UClangd, compdb, indexes, UHT, build)
+ *   Status — at-a-glance list rows (UClangd, compdb, indexes, UHT, build);
+ *            details live in hover tooltips
  *   Source — file explorer rooted at <project>/Source (lazy-loaded)
  *   Tools  — build/index/UHT/setup actions
  *
@@ -197,26 +198,27 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-section { margin-bottom: 14px; }
   .uc-section-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .8px; color: var(--vscode-sideBarTitle-foreground, var(--vscode-descriptionForeground)); padding: 4px 2px 6px; display: flex; align-items: center; gap: 6px; }
   .uc-section-title::after { content: ''; flex: 1; height: 1px; background: var(--vscode-panel-border, rgba(128,128,128,.25)); }
+  .uc-section-title .uc-title-text { cursor: default; }
 
-  /* Status tiles */
-  .uc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .uc-tile { background: var(--vscode-editorWidget-background, rgba(128,128,128,.08)); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.22)); border-radius: 6px; padding: 7px 9px; min-width: 0; }
-  .uc-tile-head { display: flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; color: var(--vscode-descriptionForeground); margin-bottom: 3px; }
-  .uc-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #888; }
+  /* Status rows */
+  .uc-rows { display: flex; flex-direction: column; gap: 1px; }
+  .uc-row { display: flex; align-items: baseline; gap: 7px; padding: 3px 5px; border-radius: 4px; font-size: 11.5px; }
+  .uc-row:hover { background: var(--vscode-list-hoverBackground); }
+  .uc-row .uc-dot { align-self: center; }
+  .uc-row-label { color: var(--vscode-descriptionForeground); flex: none; min-width: 86px; }
+  .uc-row-val { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .uc-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #888; display: inline-block; }
   .uc-dot.ok { background: #4ec9b0; } .uc-dot.warn { background: #d7ba7d; } .uc-dot.err { background: #f48771; } .uc-dot.busy { background: #3794ff; animation: uc-pulse 1s infinite alternate; }
   @keyframes uc-pulse { from { opacity: .4; } to { opacity: 1; } }
-  .uc-tile-val { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .uc-tile-sub { font-size: 10.5px; color: var(--vscode-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .uc-tile.wide { grid-column: 1 / -1; }
 
-  /* Project header */
-  .uc-proj { display: flex; align-items: baseline; gap: 8px; padding: 2px 2px 8px; }
-  .uc-proj-name { font-size: 15px; font-weight: 700; }
+  /* Project line inside Status */
+  .uc-proj-line { display: flex; align-items: baseline; gap: 7px; padding: 2px 5px 7px; }
+  .uc-proj-name { font-size: 13px; font-weight: 700; }
   .uc-proj-engine { font-size: 11px; color: var(--vscode-descriptionForeground); }
-  .uc-proj-missing { font-size: 12px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
+  .uc-proj-none { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 2px 5px 7px; }
 
   /* Issues */
-  .uc-issue { display: flex; gap: 7px; align-items: flex-start; padding: 4px 6px; border-radius: 5px; font-size: 11.5px; line-height: 1.35; cursor: default; }
+  .uc-issue { display: flex; gap: 7px; align-items: flex-start; padding: 4px 6px; border-radius: 5px; font-size: 11.5px; line-height: 1.35; }
   .uc-issue:hover { background: var(--vscode-list-hoverBackground); }
   .uc-issue .codicon { flex: none; margin-top: 1px; }
   .uc-issue.err .codicon { color: #f48771; } .uc-issue.warn .codicon { color: #d7ba7d; }
@@ -224,16 +226,15 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-issue .uc-issue-fix { color: var(--vscode-textLink-foreground); cursor: pointer; flex: none; }
   .uc-issue .uc-issue-fix:hover { text-decoration: underline; }
 
-  /* Source tree */
-  .uc-src-root { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 0 2px 6px; word-break: break-all; }
+  /* Source tree — hierarchy guide lines */
   .uc-tree { font-size: 12px; }
-  .uc-node { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+  .uc-children { margin-left: 9px; padding-left: 7px; border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128,128,128,.28)); }
+  .uc-node { display: flex; align-items: center; gap: 3px; padding: 1.5px 4px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
   .uc-node:hover { background: var(--vscode-list-hoverBackground); }
   .uc-node .codicon { flex: none; }
   .uc-node.dir > .uc-node-label { font-weight: 500; }
   .uc-node .uc-node-label { overflow: hidden; text-overflow: ellipsis; }
-  .uc-node.file .uc-node-label { color: var(--vscode-foreground); }
-  .uc-children { margin-left: 14px; border-left: 1px solid var(--vscode-panel-border, rgba(128,128,128,.18)); padding-left: 4px; }
+  .uc-chev { width: 13px; flex: none; display: inline-flex; justify-content: center; }
   .uc-loading { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 4px 6px; font-style: italic; }
   .uc-src-empty { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
 
@@ -251,7 +252,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
 </head>
 <body>
 <div class="uc" id="uc-app">
-  <div class="uc-proj-missing">Loading…</div>
+  <div class="uc-src-empty">Loading…</div>
 </div>
 <script nonce="${nonce}">
 ${CLIENT_JS}
@@ -267,7 +268,7 @@ const CLIENT_JS = String.raw`
 const vscode = acquireVsCodeApi();
 const app = document.getElementById('uc-app');
 let state = null;
-const srcCache = new Map();   // dir path -> {entries, error, loading}
+const srcCache = new Map();   // dir path -> {entries, error, loading, open}
 let srcRoot = null;
 
 const icon = (name) => '<span class="codicon codicon-' + name + '"></span>';
@@ -278,12 +279,19 @@ function esc(s) {
 
 function dot(status) { return '<span class="uc-dot ' + status + '"></span>'; }
 
-function tile(title, status, value, sub, wide) {
-  return '<div class="uc-tile' + (wide ? ' wide' : '') + '">' +
-    '<div class="uc-tile-head">' + dot(status) + esc(title) + '</div>' +
-    '<div class="uc-tile-val">' + value + '</div>' +
-    (sub ? '<div class="uc-tile-sub">' + esc(sub) + '</div>' : '') +
+// One status list row: dot + label + short value; full detail in title tooltip.
+function row(label, status, value, tooltip) {
+  return '<div class="uc-row" title="' + esc(tooltip) + '">' +
+    dot(status) +
+    '<span class="uc-row-label">' + esc(label) + '</span>' +
+    '<span class="uc-row-val">' + value + '</span>' +
   '</div>';
+}
+
+function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
 }
 
 function render() {
@@ -292,71 +300,97 @@ function render() {
   const snap = s.snapshot;
   let html = '';
 
-  // ── Project header ──────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title">' + icon('folder') + 'Project</div>';
-  if (snap && snap.project) {
-    html += '<div class="uc-proj"><span class="uc-proj-name">' + esc(snap.project.name) + '</span>' +
-      '<span class="uc-proj-engine">UE ' + esc(snap.engine ? snap.engine.version : '?') + '</span></div>';
-  } else {
-    html += '<div class="uc-proj-missing">No Unreal project detected — open a .uproject folder.</div>';
-  }
-  html += '</div>';
-
   // ── Status ──────────────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title">' + icon('pulse') + 'Status</div><div class="uc-tiles">';
+  html += '<div class="uc-section"><div class="uc-section-title">' + icon('pulse') + '<span class="uc-title-text">Status</span></div>';
 
-  // UClangd tile
+  // Project + engine line (folded in from the old header)
+  if (snap && snap.project) {
+    html += '<div class="uc-proj-line" title="' + esc(snap.project.projectDir) + '">' +
+      '<span class="uc-proj-name">' + esc(snap.project.name) + '</span>' +
+      '<span class="uc-proj-engine">UE ' + esc(snap.engine ? snap.engine.version : '?') +
+      (snap.engine ? ' · ' + esc(snap.engine.rootPath) : '') + '</span></div>';
+  } else {
+    html += '<div class="uc-proj-none">No Unreal project detected — open a .uproject folder.</div>';
+  }
+
+  html += '<div class="uc-rows">';
+
+  // UClangd
   const cd = snap && snap.clangd;
-  let cdStatus = 'err', cdVal = 'Not found', cdSub = 'run Setup';
   if (cd) {
     const isUc = cd.kind === 'uclangd';
-    cdStatus = s.clangdState === 'running' ? 'ok' : s.clangdState === 'error' ? 'err' : 'busy';
-    cdVal = isUc ? 'UClangd ' + esc(cd.version) : 'clangd ' + esc(cd.version);
-    const feats = s.uclangdInfo && s.uclangdInfo.features ? s.uclangdInfo.features.length : 0;
-    cdSub = s.clangdState + (isUc ? ' · ' + feats + ' UE features' : ' · not a UClangd build');
+    const status = s.clangdState === 'running' ? 'ok' : s.clangdState === 'error' ? 'err' : 'busy';
+    const val = esc(s.clangdState) + ' · ' + esc(cd.version) + (isUc ? '' : ' (not UClangd)');
+    const feats = s.uclangdInfo && s.uclangdInfo.features ? s.uclangdInfo.features : [];
+    const tip = [
+      'path: ' + cd.path,
+      'version: ' + cd.version,
+      'kind: ' + (isUc ? 'uclangd' : 'clangd (stock — UE features unavailable)'),
+      'state: ' + s.clangdState + (s.clangdError ? ' — ' + s.clangdError : ''),
+      feats.length ? 'features: ' + feats.join(', ') : 'features: none reported',
+    ].join('\n');
+    html += row('UClangd', status, val, tip);
+  } else {
+    html += row('UClangd', 'err', 'not found', 'No UClangd binary — run UConnect: Open Setup to build or locate one.');
   }
-  html += tile('UClangd', cdStatus, cdVal, cdSub);
 
-  // Compile DB tile
+  // Compile DB
   const cdb = snap && snap.compDb;
-  html += tile('Compile DB', cdb ? 'ok' : 'warn',
-    cdb ? cdb.entryCount + ' TUs' : 'Missing',
-    cdb ? cdb.source : 'generate via UBT');
+  html += row('Compile DB', cdb ? 'ok' : 'warn',
+    cdb ? esc(cdb.entryCount) + ' TUs' : 'missing',
+    cdb ? 'source: ' + cdb.source + '\npath: ' + cdb.path + '\ndirectory: ' + cdb.directory + (cdb.managed ? '\nmanaged: yes' : '') : 'No compilation database — generate via UBT / UConnect Setup.');
 
-  // Game index tile
+  // Game index
   const idx = s.index;
-  html += tile('Game Index', idx && idx.indexing ? 'busy' : (idx && idx.fileCount > 0 ? 'ok' : 'warn'),
-    idx ? (idx.indexing ? 'Indexing…' : idx.fileCount + ' shards') : '—',
-    idx && idx.indexing ? 'background indexing' : 'clangd .idx shards');
+  html += row('Game Index', idx && idx.indexing ? 'busy' : (idx && idx.fileCount > 0 ? 'ok' : 'warn'),
+    idx ? (idx.indexing ? 'indexing… ' + idx.fileCount : idx.fileCount + ' shards') : '—',
+    'clangd background index shards\n' + (idx ? 'files: ' + idx.fileCount + '\nindexing: ' + idx.indexing + (idx.lastGrowthAt ? '\nlast growth: ' + fmtTime(idx.lastGrowthAt) : '') : 'no data'));
 
-  // Engine static index tile
+  // Engine static index
   const ei = snap && snap.engineIndex;
-  const eiSize = ei && ei.sizeBytes > 0 ? ' (' + Math.round(ei.sizeBytes / 1048576) + ' MB)' : '';
-  html += tile('Engine Index', ei && ei.state === 'ready' ? 'ok' : ei && ei.state === 'stale' ? 'warn' : 'warn',
-    ei ? ei.state + eiSize : 'Not built',
-    'clangd-indexer static index');
+  const eiSize = ei && ei.sizeBytes > 0 ? ' · ' + Math.round(ei.sizeBytes / 1048576) + ' MB' : '';
+  html += row('Engine Index', ei && ei.state === 'ready' ? 'ok' : 'warn',
+    ei ? esc(ei.state) + eiSize : 'not built',
+    ei ? 'state: ' + ei.state + eiSize + '\npath: ' + ei.idxPath + (ei.builtAt ? '\nbuilt: ' + fmtTime(ei.builtAt) : '') + (ei.headerCount ? '\nheaders: ' + ei.headerCount : '') : 'Shared engine static index — build via Tools → Build Engine Index.');
 
-  // Engine index build progress (wide, only while building)
+  // Engine index build progress (only while building)
   const eib = s.engineIndexBuilding;
   if (eib) {
-    const pct = eib.total > 0 ? Math.round(100 * eib.done / eib.total) + '%' : '';
-    html += tile('Engine Index Build', eib.paused ? 'warn' : 'busy',
-      (eib.paused ? 'Paused — ' : '') + eib.done + (eib.total ? '/' + eib.total : '') + ' headers ' + pct,
-      'detached build · survives restarts', true);
+    const pct = eib.total > 0 ? ' · ' + Math.round(100 * eib.done / eib.total) + '%' : '';
+    html += row('Engine Index Build', eib.paused ? 'warn' : 'busy',
+      (eib.paused ? 'paused · ' : '') + esc(eib.done) + (eib.total ? '/' + esc(eib.total) : '') + pct,
+      'Detached clangd-indexer build — survives VS Code restarts.\nControls in Tools section.');
   }
 
-  // UHT / generated headers tile
+  // Generated headers / UHT
   const gh = s.generatedHeaders;
-  html += tile('Generated Headers', gh && gh.staleCount > 0 ? 'warn' : 'ok',
-    gh ? (gh.uhtRunning ? 'UHT running…' : gh.staleCount + ' stale / ' + gh.trackedCount + ' tracked') : '—',
-    gh && gh.lastRunOk === false ? 'last UHT run failed' : 'UnrealHeaderTool');
+  let ghVal, ghTip;
+  if (gh) {
+    ghVal = gh.uhtRunning
+      ? 'UHT running… ' + Math.max(1, Math.ceil(gh.uhtElapsedMs / 1000)) + 's'
+      : esc(gh.staleCount) + ' stale · ' + esc(gh.trackedCount) + ' tracked';
+    const parts = [
+      'UnrealHeaderTool staleness tracking',
+      'stale/missing: ' + gh.staleCount,
+      'tracked headers: ' + gh.trackedCount,
+      'uht running: ' + gh.uhtRunning + (gh.uhtElapsedMs ? ' (' + Math.ceil(gh.uhtElapsedMs / 1000) + 's)' : ''),
+      gh.uhtEtaMs ? 'eta: ~' + Math.ceil(gh.uhtEtaMs / 1000) + 's' : '',
+      gh.nextAnalyzeInMs !== null ? 'next analyze in ' + Math.ceil(gh.nextAnalyzeInMs / 1000) + 's' : '',
+      gh.restartInMs !== null ? 'clangd restart in ' + Math.ceil(gh.restartInMs / 1000) + 's' : '',
+      'last run: ' + (gh.lastRunAt ? fmtTime(gh.lastRunAt) + (gh.lastRunOk === false ? ' (FAILED)' : gh.lastRunOk ? ' (ok)' : '') : 'never'),
+    ];
+    ghTip = parts.filter(Boolean).join('\n');
+    html += row('Generated Headers', gh.staleCount > 0 ? 'warn' : 'ok', ghVal, ghTip);
+  } else {
+    html += row('Generated Headers', 'warn', '—', 'UHT status unavailable (no project).');
+  }
 
-  // Build tile
-  html += tile('Build', s.isBuilding ? 'busy' : 'ok',
-    s.isBuilding ? 'Building…' : (s.lastBuildResult || 'Idle'),
-    'UnrealBuildTool');
+  // Build
+  html += row('Build', s.isBuilding ? 'busy' : 'ok',
+    esc(s.isBuilding ? 'building…' : (s.lastBuildResult || 'idle')),
+    'UnrealBuildTool\n' + (s.lastBuildResult ? 'last: ' + s.lastBuildResult : 'no builds yet'));
 
-  html += '</div>';
+  html += '</div>'; // .uc-rows
 
   // Issues
   const issues = snap && snap.issues ? snap.issues : [];
@@ -371,20 +405,21 @@ function render() {
     if (issues.length > 8) html += '<div class="uc-src-empty">… ' + (issues.length - 8) + ' more issues</div>';
     html += '</div>';
   }
-  html += '</div>';
+  html += '</div>'; // .uc-section (Status)
 
   // ── Source ──────────────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title">' + icon('files') + 'Source</div>';
   srcRoot = snap && snap.project ? snap.project.projectDir + '/Source' : null;
+  html += '<div class="uc-section"><div class="uc-section-title">' + icon('files') +
+    '<span class="uc-title-text" title="' + esc(srcRoot || 'no project') + '">Source</span></div>';
   if (!srcRoot) {
     html += '<div class="uc-src-empty">No project Source directory.</div>';
   } else {
-    html += '<div class="uc-src-root">' + esc(srcRoot) + '</div><div class="uc-tree" id="uc-tree"></div>';
+    html += '<div class="uc-tree" id="uc-tree"></div>';
   }
   html += '</div>';
 
   // ── Tools ───────────────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title">' + icon('tools') + 'Tools</div>';
+  html += '<div class="uc-section"><div class="uc-section-title">' + icon('tools') + '<span class="uc-title-text">Tools</span></div>';
   html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
   html += '<button class="uc-btn primary" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
   html += '<button class="uc-btn" data-action="build-editor">' + icon('tools') + 'Build Editor</button>';
@@ -418,24 +453,29 @@ function fileIcon(name) {
   const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
   if (['h','hh','hpp','hxx','inl','cpp','cc','cxx','c','mm','m'].includes(ext)) return 'symbol-misc';
   if (['cs'].includes(ext)) return 'symbol-class';
-  if (['uplugin','uproject','build.cs','target.cs'].includes(ext) || name.endsWith('.Build.cs') || name.endsWith('.Target.cs')) return 'file-code';
-  if (['ush','usf','uplugin'].includes(ext)) return 'file-code';
+  if (name.endsWith('.Build.cs') || name.endsWith('.Target.cs')) return 'file-code';
+  if (['uplugin','uproject'].includes(ext)) return 'file-code';
   if (['json'].includes(ext)) return 'json';
-  if (['png','jpg','jpeg','svg','tga','exr','hdr'].includes(ext)) return 'file-media';
-  if (['fbx','obj','blend','psd'].includes(ext)) return 'file-media';
+  if (['png','jpg','jpeg','svg','tga','exr','hdr','psd'].includes(ext)) return 'file-media';
+  if (['fbx','obj','blend'].includes(ext)) return 'file-media';
   if (['wav','ogg','mp3'].includes(ext)) return 'file-media';
-  if (['ini','cfg','uini'].includes(ext)) return 'gear';
+  if (['ini','cfg'].includes(ext)) return 'gear';
   if (['uasset','umap'].includes(ext)) return 'database';
   return 'file';
 }
 
-function nodeHtml(entry, depth) {
+function nodeHtml(entry) {
   const isDir = entry.kind === 'dir';
   const cache = srcCache.get(entry.path);
   const loaded = cache && !cache.loading && cache.entries;
-  const open = cache && cache.open;
+  const open = !!(cache && cache.open);
+  // Fixed-width chevron slot keeps file labels aligned with dir labels —
+  // without it files look indented under the preceding folder.
+  const chev = isDir
+    ? '<span class="uc-chev">' + icon(open ? 'chevron-down' : 'chevron-right') + '</span>'
+    : '<span class="uc-chev"></span>';
   let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
-    (isDir ? icon(open ? 'chevron-down' : 'chevron-right') : '<span style="width:12px"></span>') +
+    chev +
     icon(isDir ? 'folder' : fileIcon(entry.name)) +
     '<span class="uc-node-label">' + esc(entry.name) + '</span></div>';
   if (isDir && open) {
@@ -445,7 +485,7 @@ function nodeHtml(entry, depth) {
     } else if (!cache.entries.length) {
       html += '<div class="uc-loading">(empty)</div>';
     } else {
-      for (const child of cache.entries) html += nodeHtml(child, depth + 1);
+      for (const child of cache.entries) html += nodeHtml(child);
     }
     html += '</div>';
   }
@@ -466,7 +506,7 @@ function renderSourceTree() {
     html = '<div class="uc-src-empty">Source directory is empty.</div>';
   } else {
     // Render root's children directly (root itself isn't a clickable node).
-    for (const child of cache.entries) html += nodeHtml(child, 0);
+    for (const child of cache.entries) html += nodeHtml(child);
   }
   tree.innerHTML = html;
 }
@@ -518,9 +558,7 @@ window.addEventListener('message', (ev) => {
     cache.loading = false;
     cache.entries = m.entries || [];
     cache.error = m.error || null;
-    cache.open = cache.open !== false; // keep open if it was
-    srcCache.set(m.dir, cache);
-    // Ensure the root cache is marked open so children render.
+    // Keep the node's current open state; root is always "open".
     if (m.dir === srcRoot) cache.open = true;
     srcCache.set(m.dir, cache);
     renderSourceTree();
