@@ -198,7 +198,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
   .uc { padding: 4px 10px 20px; }
 
-  .uc-section { margin-bottom: 12px; }
+  .uc-section { margin-bottom: 6px; }
   /* Section titles — plain text flush left, hairline rule after */
   .uc-section-title { font-size: 11px; font-weight: 600; color: var(--vscode-foreground); padding: 2px 2px 5px; display: flex; align-items: center; gap: 6px; }
   .uc-section:first-child .uc-section-title { padding-top: 0; }
@@ -219,7 +219,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   /* Resizable sections — thin divider line under each category title acts
      as the drag handle (ns-resize cursor, highlights on hover/drag) */
   .uc-body { overflow-y: auto; }
-  .uc-grip { height: 7px; cursor: ns-resize; position: relative; display: flex; align-items: center; }
+  .uc-grip { height: 6px; cursor: ns-resize; position: relative; display: flex; align-items: center; margin-top: -2px; }
   .uc-grip::after { content: ''; height: 1px; width: 100%; background: var(--vscode-panel-border, rgba(128,128,128,.3)); opacity: .5; transition: opacity .12s, background .12s; }
   .uc-grip:hover::after, .uc-grip.drag::after { opacity: 1; background: var(--vscode-focusBorder, #007fd4); }
 
