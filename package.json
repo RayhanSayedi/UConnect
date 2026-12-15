@@ -32,7 +32,13 @@
         {
           "id": "uconnect.dashboard",
           "name": "UConnect",
-          "type": "webview"
+          "type": "webview",
+          "when": "config.uconnect.panelStyle == 'webview'"
+        },
+        {
+          "id": "uconnect.panel",
+          "name": "UConnect",
+          "when": "config.uconnect.panelStyle != 'webview'"
         }
       ]
     },
@@ -160,16 +166,16 @@
         "category": "UConnect"
       },
       {
-        "command": "uconnect.dashboardReload",
-        "title": "UConnect: Reload",
+        "command": "uconnect.dashboardRefresh",
+        "title": "UConnect: Refresh Dashboard",
         "category": "UConnect",
-        "icon": "$(debug-restart)"
+        "icon": "$(refresh)"
       },
       {
-        "command": "uconnect.dashboardTheme",
-        "title": "UConnect: Toggle Dashboard Theme",
+        "command": "uconnect.togglePanelStyle",
+        "title": "UConnect: Toggle Panel (Webview / Native)",
         "category": "UConnect",
-        "icon": "$(color-mode)"
+        "icon": "$(list-tree)"
       },
       {
         "command": "uconnect.dashboardSettings",
@@ -182,6 +188,19 @@
     {
       "title": "UConnect",
       "properties": {
+      "uconnect.panelStyle": {
+          "type": "string",
+          "enum": [
+            "webview",
+            "tree"
+          ],
+          "enumDescriptions": [
+            "Rich dashboard (custom HTML, Status / Source / Tools sections)",
+            "Native tree view — same information, near-zero extra memory"
+          ],
+          "default": "webview",
+          "description": "Sidebar panel implementation. Webview is the full dashboard; tree is the low-resource native fallback."
+        },
       "uconnect.uclangdPath": {
           "type": "string",
           "default": "",
@@ -349,18 +368,18 @@
     "menus": {
       "view/title": [
         {
-          "command": "uconnect.dashboardReload",
-          "when": "view == uconnect.dashboard",
+          "command": "uconnect.dashboardRefresh",
+          "when": "view == uconnect.dashboard || view == uconnect.panel",
           "group": "navigation"
         },
         {
-          "command": "uconnect.dashboardTheme",
-          "when": "view == uconnect.dashboard",
+          "command": "uconnect.togglePanelStyle",
+          "when": "view == uconnect.dashboard || view == uconnect.panel",
           "group": "navigation"
         },
         {
           "command": "uconnect.dashboardSettings",
-          "when": "view == uconnect.dashboard",
+          "when": "view == uconnect.dashboard || view == uconnect.panel",
           "group": "navigation"
         }
       ],

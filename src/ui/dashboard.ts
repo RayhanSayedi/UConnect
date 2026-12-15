@@ -1,19 +1,9 @@
 import * as vscode from 'vscode';
-import * as fs from 'fs';
-import * as path from 'path';
 import { ViewState } from './state';
+import { listSourceDir as listSourceEntries } from './sourceTree';
 import { createLogger } from '../core/logger';
 
 const log = createLogger('dashboard');
-
-const MAX_DIR_ENTRIES = 500;
-const SOURCE_IGNORE = new Set(['.git', '.vs', 'Binaries', 'Intermediate', '.idea']);
-
-interface SourceEntry {
-  name: string;
-  path: string;
-  kind: 'dir' | 'file';
-}
 
 /**
  * UConnect side-panel dashboard — the single UI surface. Three sections:
@@ -134,49 +124,18 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   }
 
   private async listSourceDir(dirPath: string): Promise<void> {
-    const snap = this.getState().snapshot;
-    const projectDir = snap?.project?.projectDir ?? null;
-    if (!projectDir) {
-      this.postSource(dirPath, { error: 'No Unreal project resolved.' });
+    const projectDir = this.getState().snapshot?.project?.projectDir ?? null;
+    const listing = listSourceEntries(dirPath, projectDir);
+    if (!('entries' in listing)) {
+      this.postSource(dirPath, { error: listing.error });
       return;
     }
-    const sourceRoot = path.join(projectDir, 'Source');
-    const resolved = path.resolve(dirPath || sourceRoot);
-    // Containment: only ever list inside <project>/Source.
-    if (resolved !== sourceRoot && !resolved.startsWith(sourceRoot + path.sep)) {
-      this.postSource(dirPath, { error: 'Outside project Source tree.' });
-      return;
-    }
-    let entries: SourceEntry[] = [];
-    let error: string | null = null;
-    try {
-      const dirents = fs.readdirSync(resolved, { withFileTypes: true });
-      const filtered = dirents.filter((d) => !SOURCE_IGNORE.has(d.name) && !d.name.startsWith('.'));
-      filtered.sort((a, b) => {
-        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
-      const truncated = filtered.length > MAX_DIR_ENTRIES;
-      entries = filtered.slice(0, MAX_DIR_ENTRIES).map((d) => ({
-        name: d.name,
-        path: path.join(resolved, d.name),
-        kind: d.isDirectory() ? 'dir' : 'file',
-      }));
-      if (truncated) {
-        entries.push({ name: `… ${filtered.length - MAX_DIR_ENTRIES} more (not shown)`, path: '', kind: 'file' });
-      }
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    }
-    this.postSource(dirPath, { entries, error, root: sourceRoot });
+    this.postSource(dirPath, { entries: listing.entries, error: listing.error, root: listing.root });
   }
 
-  /** Toggle the dashboard between custom and plain/native styling. */
-  toggleTheme(): void {
-    if (!this.view) return;
-    try {
-      void this.view.webview.postMessage({ type: 'theme-toggle' });
-    } catch { /* view gone */ }
+  /** Re-push current state (dashboard refresh button). */
+  refresh(): void {
+    this.push(this.getState());
   }
 
   private postSource(dirPath: string, payload: object): void {
@@ -241,13 +200,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-issue .uc-issue-fix { color: var(--vscode-textLink-foreground); cursor: pointer; flex: none; }
   .uc-issue .uc-issue-fix:hover { text-decoration: underline; }
 
-  /* "Plain" theme — strips custom dressing toward native VS Code look */
-  body.plain .uc-section-title { font-size: var(--vscode-font-size); font-weight: 400; color: var(--vscode-foreground); text-transform: none; letter-spacing: 0; }
-  body.plain .uc-section-title::after { display: none; }
-  body.plain .uc-row:hover, body.plain .uc-node:hover, body.plain .uc-issue:hover { background: transparent; }
-  body.plain .uc-btn { background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); }
-
-  /* Tools */
+  .uc-tool-group { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--vscode-descriptionForeground); margin: 8px 0 4px; }
   .uc-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .uc-btn { display: flex; align-items: center; gap: 6px; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.14)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 5px; padding: 6px 9px; font-size: 11.5px; cursor: pointer; text-align: left; }
   .uc-btn:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.24)); }
@@ -279,12 +232,6 @@ const app = document.getElementById('uc-app');
 let state = null;
 const srcCache = new Map();   // dir path -> {entries, error, loading, open}
 let srcRoot = null;
-
-// Restore persisted plain/native theme.
-try {
-  const saved = vscode.getState();
-  if (saved && saved.plain) document.body.classList.add('plain');
-} catch (_) {}
 
 const icon = (name) => '<span class="codicon codicon-' + name + '"></span>';
 
@@ -568,9 +515,6 @@ window.addEventListener('message', (ev) => {
   if (m.type === 'state') {
     state = m.state;
     render();
-  } else if (m.type === 'theme-toggle') {
-    const plain = document.body.classList.toggle('plain');
-    try { vscode.setState({ plain }); } catch (_) {}
   } else if (m.type === 'source') {
     const cache = srcCache.get(m.dir) || {};
     cache.loading = false;

@@ -12,6 +12,7 @@ import { BuildHistoryEntry } from './ui/commands';
 import { UbtRunner } from './build/ubt';
 import { UConnectStatusBar } from './ui/statusbar';
 import { UConnectDashboardProvider } from './ui/dashboard';
+import { UConnectPanelProvider } from './ui/panel';
 import { ViewState } from './ui/state';
 import { SetupWizard } from './ui/setup/wizard';
 import { registerCommands } from './ui/commands';
@@ -102,14 +103,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     generatedHeaders: uhtService.status(),
   });
 
-  // Side-panel dashboard — the single UI surface (Status / Source / Tools).
+  // Side-panel UI — webview dashboard (default) or native tree panel
+  // (uconnect.panelStyle='tree', low-resource fallback). package.json `when`
+  // clauses show only the view matching the setting.
   const dashboard = new UConnectDashboardProvider(getState);
+  const panel = new UConnectPanelProvider(getState);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('uconnect.dashboard', dashboard),
+    vscode.window.registerTreeDataProvider('uconnect.panel', panel),
   );
   const refreshAll = () => {
     statusBar.update(getState());
     dashboard.push(getState());
+    panel.refresh();
   };
 
   // UHT staleness service: watches project Source headers for reflection-thunk
@@ -493,9 +499,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('uconnect.dashboardReload', () =>
-      vscode.commands.executeCommand('workbench.action.reloadWindow')),
-    vscode.commands.registerCommand('uconnect.dashboardTheme', () => dashboard.toggleTheme()),
+    vscode.commands.registerCommand('uconnect.dashboardRefresh', () => dashboard.refresh()),
+    vscode.commands.registerCommand('uconnect.togglePanelStyle', async () => {
+      const cfg = vscode.workspace.getConfiguration('uconnect');
+      const next = cfg.get<string>('panelStyle', 'webview') === 'webview' ? 'tree' : 'webview';
+      await cfg.update('panelStyle', next, vscode.ConfigurationTarget.Global);
+      vscode.window.showInformationMessage(
+        next === 'tree'
+          ? 'UConnect: switched to native panel (low resource). Reload if the view does not update.'
+          : 'UConnect: switched to webview dashboard.',
+      );
+    }),
     vscode.commands.registerCommand('uconnect.dashboardSettings', () =>
       vscode.commands.executeCommand('uconnect.openExtensionSettings')),
   );
