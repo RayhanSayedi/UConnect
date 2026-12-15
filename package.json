@@ -192,10 +192,11 @@
         "category": "UConnect"
       }
     ],
-    "configuration": {
+    "configuration": [
+    {
       "title": "UConnect",
       "properties": {
-        "uconnect.profile": {
+"uconnect.profile": {
           "type": "string",
           "enum": [
             "full",
@@ -208,30 +209,17 @@
           "default": "full",
           "description": "UConnect profile. 'full' is the main build with UClangd integration; 'basic' is the stable stock-clangd experience. Applies on window reload."
         },
-        "uconnect.uclangdPath": {
+      "uconnect.uclangdPath": {
           "type": "string",
           "default": "",
           "description": "Explicit path to a UClangd executable (Full profile). Empty means auto-detect (~/.local/share/uclangd, PATH)."
         },
-        "uconnect.panelStyle": {
-          "type": "string",
-          "enum": [
-            "webview",
-            "tree"
-          ],
-          "enumDescriptions": [
-            "Rich dashboard panel (custom HTML/CSS, ~45 MB extra memory)",
-            "Native tree view (zero extra memory, simpler styling)"
-          ],
-          "default": "webview",
-          "description": "Sidebar panel implementation. Webview offers the richest UI; tree uses native VS Code rows and costs no extra memory. Applies immediately."
-        },
-        "uconnect.showBuildOptionsButton": {
+      "uconnect.showBuildOptionsButton": {
           "type": "boolean",
           "default": false,
           "description": "Show the \"Build Options\" (chevron) button in the editor title bar next to the UConnect build buttons. Off by default \u2014 enable if you use the build dropdown often."
         },
-        "uconnect.engineSearchPaths": {
+      "uconnect.engineSearchPaths": {
           "type": "array",
           "items": {
             "type": "string"
@@ -239,34 +227,34 @@
           "default": [],
           "description": "Additional directories to search for Unreal Engine installations. Each entry may be an engine root or a directory containing engine roots."
         },
-        "uconnect.preferredEnginePath": {
+      "uconnect.preferredEnginePath": {
           "type": "string",
           "default": "",
           "description": "Absolute path to a preferred Unreal Engine installation root."
         },
-        "uconnect.clangdPath": {
+      "uconnect.clangdPath": {
           "type": "string",
           "default": "",
           "description": "Explicit path to a clangd executable. Empty means auto-detect."
         },
-        "uconnect.clangdManaged": {
+      "uconnect.clangdManaged": {
           "type": "boolean",
           "default": false,
           "description": "Use a UConnect-managed clangd download instead of the system clangd."
         },
-        "uconnect.clangdBackgroundIndex": {
+      "uconnect.clangdBackgroundIndex": {
           "type": "boolean",
           "default": true,
           "description": "Enable clangd background indexing. Disable for lower RAM/CPU usage on small machines."
         },
-        "uconnect.clangdIndexWorkers": {
+      "uconnect.clangdIndexWorkers": {
           "type": "number",
           "default": 1,
           "minimum": 0,
           "maximum": 8,
           "description": "Number of clangd background index workers. 0 disables background indexing. Conservative default of 1 for modest hardware."
         },
-        "uconnect.clangdIndexPriority": {
+      "uconnect.clangdIndexPriority": {
           "type": "string",
           "enum": [
             "background",
@@ -281,63 +269,29 @@
           "default": "background",
           "description": "OS thread priority for clangd's background index."
         },
-        "uconnect.clangdTidy": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable clang-tidy checks in clangd. Disabled by default for performance."
-        },
-        "uconnect.clangdHeaderInsertion": {
-          "type": "string",
-          "enum": [
-            "never",
-            "iwyu"
-          ],
-          "default": "never",
-          "description": "clangd header insertion on completion accept. 'never' is recommended for Unreal: IWYU mode inserts includes for transitively-available headers and can place them after .generated.h, breaking UHT."
-        },
-        "uconnect.restartClangdAfterBuild": {
+      "uconnect.restartClangdAfterBuild": {
           "type": "boolean",
           "default": true,
           "description": "Restart clangd after a successful UBT build so newly generated headers (e.g. .generated.h) are picked up."
         },
-        "uconnect.autoBuildOnMissingGeneratedHeader": {
-          "type": "boolean",
-          "default": true,
-          "description": "Automatically run an Editor-target UBT build (debounced) when clangd reports a missing .generated.h, so UHT generates reflection headers and squiggles clear without manual intervention."
-        },
-        "uconnect.clangdEngineIncludes": {
-          "type": "boolean",
-          "default": true,
-          "description": "Append -I flags for every engine module/plugin Public and Classes directory to the managed compilation database, so clangd can resolve engine headers even when the owning module isn't a declared dependency (Rider-like visibility)."
-        },
-        "uconnect.clangdEngineStaticIndex": {
-          "type": "boolean",
-          "default": true,
-          "description": "Pass --index-file to clangd when a shared engine static index exists (<engine>/.vscode/uconnect/.cache/clangd/index/unreal_engine_<ver>.idx, built once per engine via UConnect: Build Engine Index). Gives every project engine-wide Find References/completion without per-project indexing cost."
-        },
-        "uconnect.clangdIndexerPath": {
+      "uconnect.clangdIndexerPath": {
           "type": "string",
           "default": "",
           "description": "Explicit path to the clangd-indexer executable used to build the engine static index. Empty means auto-detect (sibling of clangd, PATH, managed install)."
         },
-        "uconnect.engineIndexThreads": {
+      "uconnect.engineIndexThreads": {
           "type": "number",
           "default": 0,
           "minimum": 0,
           "maximum": 16,
           "description": "Worker threads for the engine index build (clangd-indexer --execute-concurrency). Each worker is a full clang instance using ~3-4 GB on engine headers. 0 = auto: all CPU cores capped at 8 and by available RAM (~4 GB per worker). The build runs at low OS priority on Linux."
         },
-        "uconnect.ueQuickFixes": {
-          "type": "boolean",
-          "default": true,
-          "description": "Offer UE-aware quick fixes on clangd diagnostics: forward declarations for unknown types, adding engine modules to .Build.cs dependencies, and enabling engine plugins in the .uproject."
-        },
-        "uconnect.clangdStandard": {
+      "uconnect.clangdStandard": {
           "type": "string",
           "default": "c++20",
           "description": "C++ language standard injected into the UConnect-managed compilation database (e.g. c++20, gnu++20). Empty disables injection."
         },
-        "uconnect.clangdExtraFlags": {
+      "uconnect.clangdExtraFlags": {
           "type": "array",
           "items": {
             "type": "string"
@@ -345,12 +299,12 @@
           "default": [],
           "description": "Additional flags appended to every entry in the UConnect-managed compilation database."
         },
-        "uconnect.autoGenerateCompilationDatabase": {
+      "uconnect.autoGenerateCompilationDatabase": {
           "type": "boolean",
           "default": true,
           "description": "Automatically run Unreal's project file generation when a project is opened and no compilation database exists."
         },
-        "uconnect.buildConfiguration": {
+      "uconnect.buildConfiguration": {
           "type": "string",
           "enum": [
             "Development",
@@ -362,29 +316,93 @@
           "default": "Development",
           "description": "UnrealBuildTool build configuration."
         },
-        "uconnect.autoRefreshGeneratedHeaders": {
+      "uconnect.autoRefreshGeneratedHeaders": {
           "type": "boolean",
           "default": true,
           "description": "Automatically run UnrealHeaderTool (UHT-only, no compile) when editing lines above UCLASS()/GENERATED_BODY() shifts their line-number-keyed thunk identifiers, so .generated.h stays in sync and clangd errors clear without a full build."
         },
-        "uconnect.uhtDebounceMs": {
+      "uconnect.logLevel": {
+          "type": "string",
+          "enum": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
+          "default": "info",
+          "description": "UConnect log verbosity."
+        }
+      }
+    },
+    {
+      "title": "UConnect Basic",
+      "properties": {
+"uconnect.panelStyle": {
+          "type": "string",
+          "enum": [
+            "webview",
+            "tree"
+          ],
+          "enumDescriptions": [
+            "Rich dashboard panel (custom HTML/CSS, ~45 MB extra memory)",
+            "Native tree view (zero extra memory, simpler styling)"
+          ],
+          "default": "webview",
+          "description": "Sidebar panel implementation. Webview offers the richest UI; tree uses native VS Code rows and costs no extra memory. Applies immediately."
+        },
+      "uconnect.clangdTidy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable clang-tidy checks in clangd. Disabled by default for performance."
+        },
+      "uconnect.clangdHeaderInsertion": {
+          "type": "string",
+          "enum": [
+            "never",
+            "iwyu"
+          ],
+          "default": "never",
+          "description": "clangd header insertion on completion accept. 'never' is recommended for Unreal: IWYU mode inserts includes for transitively-available headers and can place them after .generated.h, breaking UHT."
+        },
+      "uconnect.autoBuildOnMissingGeneratedHeader": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically run an Editor-target UBT build (debounced) when clangd reports a missing .generated.h, so UHT generates reflection headers and squiggles clear without manual intervention."
+        },
+      "uconnect.clangdEngineIncludes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Append -I flags for every engine module/plugin Public and Classes directory to the managed compilation database, so clangd can resolve engine headers even when the owning module isn't a declared dependency (Rider-like visibility)."
+        },
+      "uconnect.clangdEngineStaticIndex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pass --index-file to clangd when a shared engine static index exists (<engine>/.vscode/uconnect/.cache/clangd/index/unreal_engine_<ver>.idx, built once per engine via UConnect: Build Engine Index). Gives every project engine-wide Find References/completion without per-project indexing cost."
+        },
+      "uconnect.ueQuickFixes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer UE-aware quick fixes on clangd diagnostics: forward declarations for unknown types, adding engine modules to .Build.cs dependencies, and enabling engine plugins in the .uproject."
+        },
+      "uconnect.uhtDebounceMs": {
           "type": "number",
           "default": 750,
           "minimum": 0,
           "description": "Debounce delay before analyzing an edited header for generated-code staleness."
         },
-        "uconnect.uhtRestartDelayMs": {
+      "uconnect.uhtRestartDelayMs": {
           "type": "number",
           "default": 2500,
           "minimum": 0,
           "description": "Idle delay before restarting clangd after a successful UHT regeneration, so clangd is never bounced mid-keystroke. 0 restarts immediately."
         },
-        "uconnect.specifierValidation": {
+      "uconnect.specifierValidation": {
           "type": "boolean",
           "default": true,
           "description": "Warn on unknown UE reflection-macro specifiers (UPROPERTY/UFUNCTION/UCLASS/USTRUCT arguments) and offer did-you-mean fixes. The specifier list targets UE5; disable if a different engine version reports false positives."
         },
-        "uconnect.functionSync": {
+      "uconnect.functionSync": {
           "type": "string",
           "enum": [
             "disable",
@@ -401,26 +419,15 @@
           "default": "project",
           "description": "Show 'Implement in .cpp' / 'Declare in .h' CodeLens on functions missing their header/cpp counterpart."
         },
-        "uconnect.uhtTimeoutMs": {
+      "uconnect.uhtTimeoutMs": {
           "type": "number",
           "default": 600000,
           "minimum": 1000,
           "description": "Timeout for a single UnrealHeaderTool run."
-        },
-        "uconnect.logLevel": {
-          "type": "string",
-          "enum": [
-            "trace",
-            "debug",
-            "info",
-            "warn",
-            "error"
-          ],
-          "default": "info",
-          "description": "UConnect log verbosity."
         }
       }
-    },
+    }
+  ],
     "menus": {
       "view/title": [
         {
