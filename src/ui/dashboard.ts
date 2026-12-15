@@ -219,10 +219,13 @@ function buildModel(getState: () => ViewState) {
       ? { entries: snap.compDb.entryCount, path: snap.compDb.path, source: snap.compDb.source, managed: snap.compDb.managed }
       : null,
     clangd: snap?.clangd
-      ? { version: snap.clangd.version, path: snap.clangd.path }
+      ? { version: snap.clangd.version, path: snap.clangd.path, kind: snap.clangd.kind ?? 'clangd' }
       : null,
     clangdState: s.clangdState,
     clangdError: s.clangdError,
+    uclangd: s.uclangdInfo
+      ? { version: s.uclangdInfo.version ?? null, features: s.uclangdInfo.features ?? [] }
+      : null,
     requirements: s.requirements.map((r) => ({
       label: r.label, status: r.status, detail: r.detail, fix: r.fixCommand ?? null,
     })),
@@ -315,9 +318,11 @@ function statusHtml(m: Model): string {
   const cd = m.clangd;
   const cs = m.clangdState;
   const cDot = cs === 'running' ? 'dot-ok' : cs === 'error' ? 'dot-warn' : 'dot-muted';
-  rows.push(row(dot(cDot as 'dot-ok'), 'clangd',
+  const isUc = cd?.kind === 'uclangd';
+  const feat = m.uclangd?.features?.length ? `<br>UE features: ${esc(m.uclangd.features.join(', '))}` : '';
+  rows.push(row(dot(cDot as 'dot-ok'), isUc ? 'UClangd' : 'clangd',
     cd ? `${cd.version} · ${cs}` : String(cs),
-    `${cd ? esc(cd.path) + '<br>' : ''}${m.clangdError ? 'error: ' + esc(m.clangdError) : ''}`,
+    `${cd ? esc(cd.path) + '<br>' : ''}${isUc ? 'UE-specialized fork<br>' : ''}${m.clangdError ? 'error: ' + esc(m.clangdError) : ''}${feat}`,
     btn('uconnect.restartClangd', 'Restart') + btn('uconnect.clangdStatus', 'Status')));
   const db = m.compDb;
   rows.push(row('🗄', 'Compilation DB',

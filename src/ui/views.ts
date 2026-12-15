@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { EnvSnapshot, EnvIssue } from '../core/types';
 import { IndexStatus } from '../clangd/indexMonitor';
+import type { UclangdServerInfo } from '../clangd/manager';
 import { BuildHistoryEntry } from './commands';
 import { RequirementCheck, RequirementStatus } from '../toolchain/requirements';
 
@@ -12,6 +13,8 @@ export interface ViewState {
   snapshot: EnvSnapshot | null;
   clangdState: 'stopped' | 'starting' | 'running' | 'error';
   clangdError: string | null;
+  /** Capabilities advertised by UClangd via uclangd/serverInfo (Full profile). */
+  uclangdInfo?: UclangdServerInfo | null;
   isBuilding: boolean;
   lastBuildResult: string | null;
   index: IndexStatus | null;
@@ -152,13 +155,20 @@ export class UConnectTreeProvider implements vscode.TreeDataProvider<UcTreeItem>
     const cd = snap.clangd;
     const cs = state.clangdState;
     const cIcon = cs === 'running' ? statusIcon('ok') : cs === 'error' ? statusIcon('bad') : statusIcon('muted');
-    rows.push(item(`clangd — ${cd?.version ?? 'not detected'}`, {
-      description: cs + (state.clangdError ? ` · ${state.clangdError}` : ''),
+    const uci = state.uclangdInfo;
+    const uFeat = uci?.features?.length ? ` · ${uci.features.length} UE features` : '';
+    rows.push(item(`clangd — ${cd?.kind === 'uclangd' ? 'UClangd ' : ''}${cd?.version ?? 'not detected'}`, {
+      description: cs + (cd?.kind === 'uclangd' ? ' · UE build' : '') + uFeat + (state.clangdError ? ` · ${state.clangdError}` : ''),
       iconPath: cIcon,
       tooltip: cd?.path,
       children: [
         action('Restart clangd', 'uconnect.restartClangd', undefined, 'refresh'),
         action('clangd Status', 'uconnect.clangdStatus', undefined, 'info'),
+        ...(uci ? [item(`UClangd ${uci.version ?? ''} — capabilities`, {
+          iconPath: new vscode.ThemeIcon('zap'),
+          description: (uci.features ?? []).join(', ') || 'identity only',
+          tooltip: JSON.stringify(uci, null, 2),
+        })] : []),
       ],
       collapsibleState: vscode.TreeItemCollapsibleState.Collapsed,
     }));

@@ -114,6 +114,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     snapshot,
     clangdState: clangdManager.getState().state,
     clangdError: clangdManager.getState().lastError,
+    uclangdInfo: clangdManager.getUclangdInfo(),
     isBuilding,
     lastBuildResult,
     index: indexMonitor.getStatus(),
