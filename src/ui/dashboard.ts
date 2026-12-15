@@ -244,16 +244,15 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-issue .uc-issue-fix { color: var(--vscode-textLink-foreground); cursor: pointer; flex: none; }
   .uc-issue .uc-issue-fix:hover { text-decoration: underline; }
 
-  .uc-tool-group { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--vscode-descriptionForeground); margin: 8px 0 4px; }
+  .uc-tool-group { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--vscode-descriptionForeground); margin: 8px 0 4px; padding-left: 5px; }
   .uc-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .uc-btn { display: flex; align-items: center; gap: 6px; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.14)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 5px; padding: 6px 9px; font-size: 11.5px; cursor: pointer; text-align: left; }
   .uc-btn:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.24)); }
-  .uc-btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); font-weight: 600; }
-  .uc-btn.primary:hover { background: var(--vscode-button-hoverBackground); }
+  .uc-btn.primary { font-weight: 600; }
+  .uc-btn.primary:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.24)); }
   .uc-btn.danger { color: #f48771; }
   .uc-btn:disabled { opacity: .45; cursor: default; }
   .uc-btn .codicon { flex: none; }
-  .uc-tool-group { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--vscode-descriptionForeground); margin: 8px 0 4px; }
 </style>
 </head>
 <body>
@@ -426,18 +425,16 @@ function render() {
   srcRoot = snap && snap.project ? snap.project.projectDir + '/Source' : null;
   html += '<div class="uc-section"><div class="uc-section-title">' +
     '<span class="uc-title-text" title="' + esc(srcRoot || 'no project') + '">Source</span></div>' +
-    '<div class="uc-grip" data-for="source" title="Drag to resize"></div>' +
     '<div class="uc-body" id="uc-body-source">';
   if (!srcRoot) {
     html += '<div class="uc-src-empty">No project Source directory.</div>';
   } else {
     html += '<div class="uc-tree" id="uc-tree"></div>';
   }
-  html += '</div></div>'; // .uc-body + .uc-section
+  html += '</div><div class="uc-grip" data-for="source" title="Drag to resize"></div></div>';
 
   // ── Tools ───────────────────────────────────────────────────────
   html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Tools</span></div>' +
-    '<div class="uc-grip" data-for="tools" title="Drag to resize"></div>' +
     '<div class="uc-body" id="uc-body-tools">';
   html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
   html += '<button class="uc-btn primary" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
@@ -461,7 +458,7 @@ function render() {
   html += '<button class="uc-btn" data-action="open-logs">' + icon('output') + 'Logs</button>';
   html += '<button class="uc-btn" data-action="open-settings">' + icon('settings-gear') + 'Settings</button>';
   html += '</div></div>'; // last .uc-tools + .uc-body
-  html += '</div>'; // .uc-section
+  html += '<div class="uc-grip" data-for="tools" title="Drag to resize"></div></div>'; // .uc-section
 
   app.innerHTML = html;
   applySectionHeights();
@@ -497,9 +494,10 @@ function nodeHtml(entry) {
   const isDir = entry.kind === 'dir';
   const cache = srcCache.get(entry.path);
   const loaded = cache && !cache.loading && cache.entries;
-  // Open state: live cache first, persisted set as fallback (survives
-  // webview reloads when switching sidebar views).
-  const open = cache ? !!cache.open : openDirs.has(entry.path);
+  // Open state: explicit cache flag first (set on user toggle), persisted
+  // set as fallback. requestSource-created caches have no open field, so
+  // restored dirs must fall back to openDirs or they'd collapse on load.
+  const open = cache && cache.open !== undefined ? !!cache.open : openDirs.has(entry.path);
   // Left-side arrow: ▸ collapsed → ▾ expanded (CSS triangle rotates).
   // Files get an empty slot of the same width so labels stay aligned.
   const arrow = isDir
@@ -577,9 +575,12 @@ document.addEventListener('click', (ev) => {
     if (path) vscode.postMessage({ type: 'source:open', path });
     return;
   }
-  // Directory: toggle + lazy-load children on first expand.
+  // Directory: toggle + lazy-load children on first expand. Restored dirs
+  // may have no explicit cache.open — fall back to the persisted set so the
+  // first click collapses instead of re-expanding.
   const cache = srcCache.get(path) || {};
-  cache.open = !cache.open;
+  const wasOpen = cache.open !== undefined ? !!cache.open : openDirs.has(path);
+  cache.open = !wasOpen;
   srcCache.set(path, cache);
   if (cache.open) openDirs.add(path); else openDirs.delete(path);
   saveUi();
