@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { LogLevel } from './logger';
+import type { EditorColorScheme } from '../theme/editorColors';
 
 export interface UConnectConfig {
   uclangdPath: string;
@@ -25,6 +26,7 @@ export interface UConnectConfig {
   uhtRestartDelayMs: number;
   uhtTimeoutMs: number;
   logLevel: LogLevel;
+  editorColorScheme: EditorColorScheme;
 }
 
 const SECTION = 'uconnect';
@@ -60,6 +62,7 @@ export function getConfig(): UConnectConfig {
     uhtRestartDelayMs: Math.max(0, read<number>('uhtRestartDelayMs', 2500)),
     uhtTimeoutMs: Math.max(1000, read<number>('uhtTimeoutMs', 600000)),
     logLevel: read<LogLevel>('logLevel', 'info'),
+    editorColorScheme: read<EditorColorScheme>('editorColorScheme', 'riderDark'),
   };
 }
 

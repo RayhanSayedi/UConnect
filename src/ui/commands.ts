@@ -26,6 +26,7 @@ import { UbtRunner, pickTarget } from '../build/ubt';
 import { BuildDiagnostics } from '../build/diagnostics';
 import { Logger } from '../core/logger';
 import { StatusHub } from './hub';
+import { applyEditorColorScheme, EDITOR_COLOR_SCHEMES, EditorColorScheme } from '../theme/editorColors';
 
 const log = new Logger('commands');
 
@@ -100,6 +101,22 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const engine = (picked as { engine: EngineInfo | null }).engine;
     await setSelectedEnginePath(ctx.extensionContext, engine ? engine.rootPath : null);
     await ctx.refresh();
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.selectColorScheme', async () => {
+    const current = getConfig().editorColorScheme;
+    const picked = await vscode.window.showQuickPick(
+      EDITOR_COLOR_SCHEMES.map((s) => ({
+        label: s.label,
+        description: s.id === current ? '(current)' : s.description,
+        scheme: s.id,
+      })),
+      { placeHolder: 'Select editor code color scheme' });
+    if (!picked) return;
+    const scheme = (picked as { scheme: EditorColorScheme }).scheme;
+    await vscode.workspace.getConfiguration('uconnect')
+      .update('editorColorScheme', scheme, vscode.ConfigurationTarget.Global);
+    await applyEditorColorScheme(ctx.extensionContext, scheme);
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.generateCompilationDatabase', async () => {

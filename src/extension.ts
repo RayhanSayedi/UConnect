@@ -17,6 +17,7 @@ import { StatusHub } from './ui/hub';
 import { UConnectPanelProvider } from './ui/panel';
 import { ViewState } from './ui/state';
 import { SetupWizard } from './ui/setup/wizard';
+import { applyEditorColorScheme } from './theme/editorColors';
 import { registerCommands } from './ui/commands';
 import { UhtService } from './unreal/uhtRunner';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
@@ -57,42 +58,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   logger.info('UConnect activating');
 
-  // Apply bundled editor token colors once on first run. These are
-  // settings-level customizations layered on top of whatever color theme
-  // the user has — they only affect code text, never the workbench UI.
-  // globalState flag means it never overrides later manual edits.
-  const TOKEN_COLORS_KEY = 'uconnect.tokenColors.applied';
-  if (context.globalState.get<boolean>(TOKEN_COLORS_KEY) !== true) {
-    try {
-      const p = path.join(context.extensionUri.fsPath, 'themes',
-                          'uconnect-dark-token-colors.json');
-      const custom = JSON.parse(fs.readFileSync(p, 'utf8'));
-      const editorCfg = vscode.workspace.getConfiguration('editor');
-      const mergeFlat = async (key: string, ours: Record<string, unknown>) => {
-        const cur = editorCfg.get<Record<string, unknown>>(key);
-        await editorCfg.update(key, { ...(cur ?? {}), ...ours },
-                               vscode.ConfigurationTarget.Global);
-      };
-      await mergeFlat('tokenColorCustomizations',
-                      custom.tokenColorCustomizations);
-      // semanticTokenColorCustomizations nests under `rules` — merge that
-      // level too so user-defined token rules survive.
-      const semCur = editorCfg.get<{ enabled?: boolean; rules?: Record<string, unknown> }>(
-        'semanticTokenColorCustomizations');
-      const semOurs = custom.semanticTokenColorCustomizations as {
-        enabled?: boolean; rules?: Record<string, unknown>;
-      };
-      await editorCfg.update('semanticTokenColorCustomizations', {
-        ...(semCur ?? {}),
-        enabled: semCur?.enabled ?? semOurs.enabled ?? true,
-        rules: { ...(semCur?.rules ?? {}), ...(semOurs.rules ?? {}) },
-      }, vscode.ConfigurationTarget.Global);
-      await context.globalState.update(TOKEN_COLORS_KEY, true);
-      logger.info('Applied bundled editor token colors');
-    } catch (e) {
-      logger.warn(`Could not apply bundled token colors: ${e}`);
-    }
+  // Apply the selected bundled editor color scheme. These are settings-level
+  // customizations layered on top of whatever color theme the user has — they
+  // only affect code text, never the workbench UI. Re-applied whenever the
+  // uconnect.editorColorScheme setting changes; only our own injected rules
+  // are ever removed, user rules are preserved.
+  try {
+    await applyEditorColorScheme(context, getConfig().editorColorScheme);
+  } catch (e) {
+    logger.warn(`Could not apply editor color scheme: ${e}`);
   }
+  context.subscriptions.push(onConfigChanged((e) => {
+    if (e.affectsConfiguration('uconnect.editorColorScheme')) {
+      applyEditorColorScheme(context, getConfig().editorColorScheme).catch((err) =>
+        logger.warn(`Could not apply editor color scheme: ${err}`));
+    }
+  }));
 
   // Warn about the standalone clangd extension conflict (read-only check).
   const clangdExt = vscode.extensions.getExtension('llvm-vs-code-extensions.vscode-clangd');

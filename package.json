@@ -176,6 +176,11 @@
         "title": "UConnect: Dashboard Settings",
         "category": "UConnect",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "uconnect.selectColorScheme",
+        "title": "UConnect: Select Editor Color Scheme",
+        "category": "UConnect"
       }
     ],
     "configuration": [
@@ -355,6 +360,20 @@
           "default": 600000,
           "minimum": 1000,
           "description": "Timeout for a single UnrealHeaderTool run."
+        },
+      "uconnect.editorColorScheme": {
+          "type": "string",
+          "enum": ["default", "riderDark", "githubDark", "oneDark", "monokai", "solarizedDark"],
+          "enumDescriptions": [
+            "No custom code colors — your color theme is used as-is",
+            "Rider-style palette: green comments, tan strings, teal functions, purple types",
+            "GitHub dark palette: warm orange keywords, periwinkle functions, blue strings",
+            "Atom One Dark palette: purple keywords, blue functions, green strings",
+            "Classic Monokai: pink keywords, green functions, cyan types",
+            "Solarized dark: muted low-contrast earthy palette"
+          ],
+          "default": "riderDark",
+          "description": "Bundled code color scheme applied via editor token color customizations. Only affects syntax colors, never the workbench UI."
         }
       }
     }
