@@ -25,6 +25,7 @@ import {
 import { UbtRunner, pickTarget } from '../build/ubt';
 import { BuildDiagnostics } from '../build/diagnostics';
 import { Logger } from '../core/logger';
+import { StatusHub } from './hub';
 
 const log = new Logger('commands');
 
@@ -44,6 +45,8 @@ export interface CommandContext {
   setEngineIndexProgress: (p: { done: number; total: number; paused?: boolean } | null) => void;
   getEngineIndexProgress?: () => { done: number; total: number; paused?: boolean } | null;
   regenerateGeneratedHeaders: () => Promise<{ ran: boolean; detail: string }>;
+  /** Status aggregation hub — status bar, tooltip, and quick pick read from it. */
+  hub: StatusHub;
 }
 
 export interface BuildHistoryEntry {
@@ -289,9 +292,11 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   disposables.push(vscode.commands.registerCommand('uconnect.regenerateGeneratedHeaders', async () => {
     const result = await ctx.regenerateGeneratedHeaders();
     if (!result.ran) {
+      ctx.hub.event('uht', 'UHT regeneration did not run', { severity: 'warn', detail: result.detail });
       vscode.window.showWarningMessage(`UConnect: UHT did not run — ${result.detail}`);
       return;
     }
+    ctx.hub.event('uht', 'Generated headers regenerated (UHT)', { severity: 'ok', detail: result.detail });
     vscode.window.showInformationMessage(`UConnect: ${result.detail}. clangd will refresh once you are idle.`);
     await ctx.refresh();
   }));
@@ -399,9 +404,9 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.showQuickPick', async () => {
-    const snap = ctx.getSnapshot();
-    interface QuickPickCommandItem extends vscode.QuickPickItem { command: string }
-    const picks: QuickPickCommandItem[] = [
+    // The status-bar click opens the StatusHub overview: live entries grouped
+    // by severity, recent runtime events, then the action commands.
+    await ctx.hub.show([
       { label: '$(refresh) Refresh Environment', command: 'uconnect.refreshEnvironment' },
       { label: '$(folder-opened) Select Unreal Engine', command: 'uconnect.selectEngine' },
       { label: '$(database) Generate Compilation Database', command: 'uconnect.generateCompilationDatabase' },
@@ -412,11 +417,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       { label: '$(tools) Build Game', command: 'uconnect.buildGame' },
       { label: '$(output) Open Logs', command: 'uconnect.openLogs' },
       { label: '$(list-unordered) Show Diagnostics', command: 'uconnect.showDiagnostics' },
-    ];
-    const picked = await vscode.window.showQuickPick(picks, { placeHolder: 'UConnect' });
-    if (picked) {
-      vscode.commands.executeCommand(picked.command);
-    }
+    ]);
   }));
 
   return disposables;

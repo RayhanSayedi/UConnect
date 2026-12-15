@@ -12,6 +12,7 @@ import { BuildHistoryEntry } from './ui/commands';
 import { UbtRunner } from './build/ubt';
 import { UConnectStatusBar } from './ui/statusbar';
 import { UConnectDashboardProvider } from './ui/dashboard';
+import { StatusHub } from './ui/hub';
 import { UConnectPanelProvider } from './ui/panel';
 import { ViewState } from './ui/state';
 import { SetupWizard } from './ui/setup/wizard';
@@ -73,7 +74,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const indexMonitor = new IndexMonitor();
   const ubtRunner = new UbtRunner();
   const buildDiagnostics = new BuildDiagnostics();
-  const statusBar = new UConnectStatusBar();
+  // StatusHub — single aggregation point for the status bar, its tooltip,
+  // and the click QuickPick. Subsystems push pinned entries/events here.
+  const hub = new StatusHub();
+  const statusBar = new UConnectStatusBar(hub);
   const managedIndexerDir = path.join(context.globalStorageUri.fsPath, 'clangd-indexer');
 
   let snapshot: EnvSnapshot | null = null;
@@ -253,8 +257,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     return missing;
   };
+  let prevClangdState: string | null = null;
   context.subscriptions.push(
     clangdManager.onStateChange(() => {
+      const st = clangdManager.getState();
+      if (st.state !== prevClangdState) {
+        if (st.state === 'error') {
+          hub.event('clangd', 'clangd error', { severity: 'error', detail: st.lastError ?? undefined, command: 'uconnect.restartClangd' });
+        } else if (st.state === 'running' && prevClangdState && prevClangdState !== 'running') {
+          hub.event('clangd', 'clangd started', { severity: 'ok' });
+        } else if (st.state === 'stopped' && prevClangdState === 'running') {
+          hub.event('clangd', 'clangd stopped', { severity: 'info' });
+        }
+        prevClangdState = st.state;
+      }
       refreshAll();
       statusBar.update(getState());
     }),
@@ -312,7 +328,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                   `(attempt ${restarts + 1}/3). clangd-indexer cannot resume mid-build, ` +
                   'so progress restarts from 0.',
                 );
-                vscode.window.showInformationMessage('UConnect: engine index build interrupted — restarting automatically.');
+                hub.event('engine-index', 'Engine index build interrupted — restarting automatically',
+                { severity: 'warn', detail: `attempt ${restarts + 1}/3 — progress restarts from 0` });
+              vscode.window.showInformationMessage('UConnect: engine index build interrupted — restarting automatically.');
                 refreshAll();
                 statusBar.update(getState());
                 return;
@@ -328,6 +346,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (fin === 'done') {
               engineIndexProgress = null;
               clangdManager.logLine('UConnect: engine index build finished — restarting clangd.');
+              hub.event('engine-index', 'Engine index build finished', { severity: 'ok', detail: 'clangd restarting…' });
               vscode.window.showInformationMessage('UConnect: engine index built. Restarting clangd…');
               refreshAll();
               statusBar.update(getState());
@@ -348,6 +367,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (fin === 'failed') {
               engineIndexProgress = null;
               clangdManager.logLine(`UConnect: engine index build failed — full log: ${st?.logPath ?? 'indexer.log'}`);
+              hub.event('engine-index', 'Engine index build failed', { severity: 'error', detail: st?.logPath ?? 'indexer.log', command: 'uconnect.openLogs' });
               vscode.window.showWarningMessage('UConnect: engine index build failed — see UConnect clangd output for details.');
               refreshAll();
               statusBar.update(getState());
@@ -470,6 +490,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ubtRunner,
     buildOutput: ubtRunner.channel,
     setLastBuildResult: (s) => { lastBuildResult = s; refreshAll(); statusBar.update(getState()); },
+    hub,
     setIsBuilding: (b) => {
       isBuilding = b;
       // A finished build may have regenerated .generated.h files — re-check
@@ -482,6 +503,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     addBuildHistory: (entry) => {
       buildHistory.unshift(entry);
       if (buildHistory.length > 5) buildHistory.length = 5;
+      hub.event('build', `Build ${entry.result}: ${entry.target}`,
+        {
+          severity: entry.result === 'success' ? 'ok' : entry.result === 'failed' ? 'error' : 'warn',
+          detail: `${entry.config} · ${Math.max(1, Math.round(entry.durationMs / 1000))}s`,
+          command: 'uconnect.openLogs',
+        });
       refreshAll();
       statusBar.update(getState());
     },

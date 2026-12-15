@@ -1,11 +1,17 @@
 import * as vscode from 'vscode';
 import { ViewState } from './state';
+import { HubEntry, StatusHub } from './hub';
 
-/** Compact status-bar indicator for UConnect's current state. */
+/**
+ * Bottom-left UConnect status item. All information lives in the StatusHub —
+ * this class only (a) translates ViewState into derived hub entries and
+ * (b) renders the worst-severity rollup as the status-bar text + tooltip.
+ * Subsystems push pinned entries/events directly to the hub.
+ */
 export class UConnectStatusBar {
   private readonly item: vscode.StatusBarItem;
 
-  constructor() {
+  constructor(private readonly hub: StatusHub) {
     this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     this.item.name = 'UConnect';
     this.item.command = 'uconnect.showQuickPick';
@@ -13,95 +19,218 @@ export class UConnectStatusBar {
   }
 
   update(state: ViewState): void {
+    this.hub.setDerived(this.deriveEntries(state));
+    this.render();
+  }
+
+  /** ViewState → derived hub entries (one per system). */
+  private deriveEntries(state: ViewState): HubEntry[] {
+    const out: HubEntry[] = [];
     const snap = state.snapshot;
     if (!snap) {
-      this.item.text = '$(sync~spin) UConnect';
-      this.item.tooltip = 'UConnect: refreshing environment…';
-      return;
+      out.push({ id: 'refresh', source: 'env', severity: 'busy', text: 'refreshing environment…' });
+      return out;
     }
 
-    const errors = snap.issues.filter((i) => i.severity === 'error').length;
-    const warns = snap.issues.filter((i) => i.severity === 'warn').length;
+    // Project / engine
+    if (snap.project) {
+      out.push({
+        id: 'project', source: 'project', severity: 'ok',
+        text: `${snap.project.name} · UE ${snap.engine?.version ?? '?'}`,
+        detail: `project: ${snap.project.projectDir}${snap.engine ? `\nengine: ${snap.engine.rootPath}` : ''}`,
+      });
+    } else {
+      out.push({
+        id: 'project', source: 'project', severity: 'warn',
+        text: 'no project detected',
+        detail: 'Open a folder containing a .uproject file.',
+        command: 'uconnect.refreshEnvironment',
+      });
+    }
 
-    if (state.isBuilding) {
+    // UClangd / clangd
+    const cd = snap.clangd;
+    if (cd) {
+      const isUc = cd.kind === 'uclangd';
+      const feats = state.uclangdInfo?.features?.length ?? 0;
+      const featTxt = isUc && feats ? ` · ${feats} UE features` : '';
+      const base = `${isUc ? 'UClangd' : 'clangd'} ${cd.version}${featTxt}`;
+      if (state.clangdState === 'running') {
+        out.push({
+          id: 'clangd', source: 'clangd', severity: 'ok',
+          text: `clangd running · ${base}`,
+          detail: `path: ${cd.path}\nstate: running${state.uclangdInfo?.features?.length ? `\nfeatures: ${state.uclangdInfo.features.join(', ')}` : ''}`,
+          command: 'uconnect.restartClangd',
+        });
+      } else if (state.clangdState === 'starting') {
+        out.push({ id: 'clangd', source: 'clangd', severity: 'busy', text: `clangd starting · ${base}` });
+      } else if (state.clangdState === 'error') {
+        out.push({
+          id: 'clangd', source: 'clangd', severity: 'error',
+          text: `clangd error${state.clangdError ? ` — ${state.clangdError}` : ''}`,
+          detail: `path: ${cd.path}\nstate: error${state.clangdError ? `\n${state.clangdError}` : ''}`,
+          command: 'uconnect.restartClangd',
+        });
+      } else {
+        out.push({
+          id: 'clangd', source: 'clangd', severity: 'info',
+          text: `clangd stopped · ${base}`,
+          command: 'uconnect.restartClangd',
+        });
+      }
+    } else {
+      out.push({
+        id: 'clangd', source: 'clangd', severity: 'error',
+        text: 'UClangd not found',
+        detail: 'No UClangd binary — run UConnect: Open Setup to build or locate one.',
+        command: 'uconnect.openSetup',
+      });
+    }
+
+    // Compile DB
+    const cdb = snap.compDb;
+    out.push({
+      id: 'compdb', source: 'compdb',
+      severity: cdb ? 'ok' : 'warn',
+      text: cdb ? `compile DB · ${cdb.entryCount} TUs` : 'compile DB missing',
+      detail: cdb
+        ? `source: ${cdb.source}\npath: ${cdb.path}\ndirectory: ${cdb.directory}${cdb.managed ? '\nmanaged: yes' : ''}`
+        : 'No compilation database — generate via UBT / UConnect Setup.',
+      command: 'uconnect.generateCompilationDatabase',
+    });
+
+    // Game index
+    const idx = state.index;
+    out.push({
+      id: 'index', source: 'index',
+      severity: idx?.indexing ? 'busy' : idx && idx.fileCount > 0 ? 'ok' : 'warn',
+      text: idx
+        ? (idx.indexing ? `game index · indexing (${idx.fileCount})` : `game index · ${idx.fileCount} shards`)
+        : 'game index · no data',
+      detail: idx ? `files: ${idx.fileCount}\nindexing: ${idx.indexing}${idx.lastGrowthAt ? `\nlast growth: ${new Date(idx.lastGrowthAt).toLocaleString()}` : ''}` : undefined,
+      command: 'uconnect.rebuildGameIndex',
+    });
+
+    // Engine static index + detached build progress
+    const ei = snap.engineIndex;
+    const eiSize = ei && ei.sizeBytes > 0 ? ` (${Math.round(ei.sizeBytes / 1048576)} MB)` : '';
+    out.push({
+      id: 'engine-index', source: 'engine-index',
+      severity: ei?.state === 'ready' ? 'ok' : 'warn',
+      text: ei ? `engine index · ${ei.state}${eiSize}` : 'engine index · not built',
+      detail: ei
+        ? `state: ${ei.state}${eiSize}\npath: ${ei.idxPath}${ei.builtAt ? `\nbuilt: ${new Date(ei.builtAt).toLocaleString()}` : ''}${ei.headerCount ? `\nheaders: ${ei.headerCount}` : ''}`
+        : 'Shared engine static index — build via Tools → Build Engine Index.',
+      command: 'uconnect.buildEngineIndex',
+    });
+
+    const eib = state.engineIndexBuilding;
+    if (eib) {
+      const pct = eib.total > 0 ? ` ${Math.round((100 * eib.done) / eib.total)}%` : '';
+      out.push({
+        id: 'engine-index-build', source: 'engine-index', severity: eib.paused ? 'warn' : 'busy',
+        text: `engine index build · ${eib.paused ? 'paused · ' : ''}${eib.done}${eib.total ? `/${eib.total}` : ''}${pct}`,
+        detail: 'Detached clangd-indexer build — survives VS Code restarts.',
+      });
+    }
+
+    // Generated headers / UHT
+    const gh = state.generatedHeaders;
+    if (gh) {
+      let phase: string | null = null;
+      if (gh.uhtRunning) {
+        phase = gh.uhtEtaMs !== null
+          ? `UHT ~${Math.max(1, Math.ceil(gh.uhtEtaMs / 1000))}s`
+          : `UHT ${Math.max(1, Math.ceil(gh.uhtElapsedMs / 1000))}s`;
+      } else if (gh.restartInMs !== null) {
+        phase = `restart ${Math.max(1, Math.ceil(gh.restartInMs / 1000))}s`;
+      } else if (gh.nextAnalyzeInMs !== null) {
+        phase = gh.nextAnalyzeInMs < 1000 ? 'UHT soon' : `UHT in ${Math.ceil(gh.nextAnalyzeInMs / 1000)}s`;
+      }
+      const active = gh.staleCount > 0 || gh.uhtRunning || gh.restartInMs !== null;
+      out.push({
+        id: 'uht', source: 'uht',
+        severity: gh.uhtRunning ? 'busy' : active ? 'warn' : 'ok',
+        text: gh.uhtRunning
+          ? `generated headers · UHT running (${Math.ceil(gh.uhtElapsedMs / 1000)}s)`
+          : `generated headers · ${gh.staleCount} stale / ${gh.trackedCount} tracked${phase ? ` · ${phase}` : ''}`,
+        detail: [
+          `stale/missing: ${gh.staleCount}`,
+          `tracked headers: ${gh.trackedCount}`,
+          `uht running: ${gh.uhtRunning}${gh.uhtElapsedMs ? ` (${Math.ceil(gh.uhtElapsedMs / 1000)}s)` : ''}`,
+          gh.uhtEtaMs ? `eta: ~${Math.ceil(gh.uhtEtaMs / 1000)}s` : '',
+          gh.nextAnalyzeInMs !== null ? `next analyze in ${Math.ceil(gh.nextAnalyzeInMs / 1000)}s` : '',
+          gh.restartInMs !== null ? `clangd restart in ${Math.ceil(gh.restartInMs / 1000)}s` : '',
+          `last run: ${gh.lastRunAt ? `${new Date(gh.lastRunAt).toLocaleString()}${gh.lastRunOk === false ? ' (FAILED)' : gh.lastRunOk ? ' (ok)' : ''}` : 'never'}`,
+        ].filter(Boolean).join('\n'),
+        command: 'uconnect.regenerateGeneratedHeaders',
+      });
+    }
+
+    // Build
+    out.push({
+      id: 'build', source: 'build',
+      severity: state.isBuilding ? 'busy' : state.lastBuildResult ? 'ok' : 'info',
+      text: state.isBuilding ? 'build running…' : `build · ${state.lastBuildResult || 'idle'}`,
+      detail: `UnrealBuildTool\nlast: ${state.lastBuildResult || 'no builds yet'}`,
+    });
+
+    // Requirements needing attention
+    const missingReqs = state.requirements.filter((r) => r.status === 'missing' || r.status === 'warn');
+    if (missingReqs.length > 0) {
+      out.push({
+        id: 'requirements', source: 'requirements', severity: 'warn',
+        text: `requirements · ${missingReqs.length} need attention`,
+        detail: missingReqs.map((r) => `- ${r.label}: ${r.detail}`).join('\n'),
+        command: 'uconnect.openSetup',
+      });
+    }
+
+    // Environment issues (errors first)
+    snap.issues.slice(0, 8).forEach((i, n) => {
+      out.push({
+        id: `issue-${n}`, source: 'env',
+        severity: i.severity === 'error' ? 'error' : 'warn',
+        text: i.message.length > 90 ? i.message.slice(0, 87) + '…' : i.message,
+        detail: `[${i.area}] ${i.message}`,
+        command: i.actionCommand,
+      });
+    });
+    return out;
+  }
+
+  /** Status-bar text: headline busy state > problem count > all-clear. */
+  private render(): void {
+    const entries = this.hub.all().filter((e) => !e.id.startsWith('ev-'));
+    const byId = new Map(entries.map((e) => [e.id, e]));
+
+    const build = byId.get('build');
+    const eib = byId.get('engine-index-build');
+    const idx = byId.get('index');
+
+    if (build?.severity === 'busy') {
       this.item.text = '$(tools) UConnect: building';
-    } else if (state.engineIndexBuilding) {
-      const b = state.engineIndexBuilding;
-      this.item.text = b.paused
+    } else if (eib && eib.severity === 'busy') {
+      const m = /build · (\d+)(?:\/(\d+))?/.exec(eib.text);
+      this.item.text = eib.text.includes('paused')
         ? '$(debug-pause) UConnect: engine index paused'
-        : b.total > 0
-          ? `$(sync~spin) UConnect: engine index ${b.done}/${b.total}`
+        : m?.[2]
+          ? `$(sync~spin) UConnect: engine index ${m[1]}/${m[2]}`
           : '$(sync~spin) UConnect: engine index';
-    } else if (state.index?.indexing) {
-      this.item.text = `$(sync~spin) UConnect indexing (${state.index.fileCount})`;
-    } else if (state.clangdState === 'running') {
-      const gh = state.generatedHeaders;
-      const ghActive = gh && (gh.staleCount > 0 || gh.uhtRunning || gh.restartInMs !== null);
-      if (ghActive) {
-        // Phase-aware countdown: debounce -> UHT run -> idle-gated restart.
-        let phase: string;
-        if (gh!.uhtRunning) {
-          phase = gh!.uhtEtaMs !== null
-            ? `UHT ~${Math.max(1, Math.ceil(gh!.uhtEtaMs / 1000))}s`
-            : `UHT ${Math.max(1, Math.ceil(gh!.uhtElapsedMs / 1000))}s`;
-        } else if (gh!.restartInMs !== null) {
-          phase = `restart ${Math.max(1, Math.ceil(gh!.restartInMs / 1000))}s`;
-        } else if (gh!.nextAnalyzeInMs !== null) {
-          phase = gh!.nextAnalyzeInMs < 1000 ? 'UHT soon' : `UHT in ${Math.ceil(gh!.nextAnalyzeInMs / 1000)}s`;
-        } else {
-          phase = 'stale';
-        }
-        const count = gh!.staleCount > 0 ? `${gh!.staleCount} stale gen · ` : '';
-        this.item.text = `$(warning) UConnect (${count}${phase})`;
+    } else if (idx?.severity === 'busy') {
+      this.item.text = `$(sync~spin) UConnect indexing`;
+    } else {
+      const nErr = entries.filter((e) => e.severity === 'error').length;
+      const nWarn = entries.filter((e) => e.severity === 'warn').length;
+      if (nErr > 0) {
+        this.item.text = `$(error) UConnect (${nErr + nWarn})`;
+      } else if (nWarn > 0) {
+        this.item.text = `$(warning) UConnect (${nWarn})`;
       } else {
         this.item.text = '$(check) UConnect';
       }
-    } else if (state.clangdState === 'error') {
-      this.item.text = '$(error) UConnect';
-    } else if (errors > 0) {
-      this.item.text = `$(error) UConnect (${errors})`;
-    } else if (warns > 0) {
-      this.item.text = `$(warning) UConnect (${warns})`;
-    } else {
-      this.item.text = '$(check) UConnect';
     }
-
-    const lines: string[] = [];
-    lines.push(snap.project ? `Project: ${snap.project.name}` : 'Project: none');
-    lines.push(snap.engine ? `Engine: UE ${snap.engine.version}` : 'Engine: none');
-    lines.push(`clangd: ${state.clangdState}${snap.clangd ? ` (${snap.clangd.version})` : ''}`);
-    lines.push(snap.compDb ? `Compile DB: ${snap.compDb.entryCount} TUs` : 'Compile DB: none');
-    if (state.index && state.index.fileCount > 0) {
-      lines.push(`Game index: ${state.index.indexing ? 'indexing' : 'idle'} (${state.index.fileCount} files)`);
-    }
-    const ei = snap.engineIndex;
-    if (ei) {
-      const sizeMb = ei.sizeBytes > 0 ? ` (${(ei.sizeBytes / 1024 / 1024).toFixed(0)} MB)` : '';
-      lines.push(`Engine index: ${ei.state}${sizeMb}`);
-    }
-    const gh = state.generatedHeaders;
-    if (gh && gh.trackedCount > 0) {
-      const phase = gh.uhtRunning
-        ? (gh.uhtEtaMs !== null ? `UHT ~${Math.max(1, Math.ceil(gh.uhtEtaMs / 1000))}s left` : `UHT running (${Math.ceil(gh.uhtElapsedMs / 1000)}s)`)
-        : gh.restartInMs !== null ? `clangd restart in ~${Math.ceil(gh.restartInMs / 1000)}s`
-        : gh.nextAnalyzeInMs !== null ? 'UHT pending (debounce)'
-        : null;
-      lines.push(`Generated headers: ${gh.staleCount} stale / ${gh.trackedCount} tracked${phase ? ` — ${phase}` : ''}`);
-    }
-    const missingReqs = state.requirements.filter((r) => r.status === 'missing' || r.status === 'warn');
-    if (missingReqs.length > 0) {
-      lines.push(`Requirements: ${missingReqs.length} need attention`);
-    }
-    if (state.lastBuildResult) lines.push(`Last build: ${state.lastBuildResult}`);
-    if (snap.issues.length) {
-      lines.push('');
-      lines.push('Issues:');
-      for (const i of snap.issues.slice(0, 5)) {
-        lines.push(`  [${i.severity}] ${i.message}`);
-      }
-      if (snap.issues.length > 5) lines.push(`  …and ${snap.issues.length - 5} more`);
-    }
-    this.item.tooltip = new vscode.MarkdownString(lines.join('\n\n'));
+    this.item.tooltip = this.hub.tooltipMarkdown();
   }
 
   dispose(): void {
