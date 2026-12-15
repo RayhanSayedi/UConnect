@@ -127,12 +127,14 @@ export class StatusHub {
     const md = new vscode.MarkdownString('', true);
     md.isTrusted = true;
     const entries = this.all();
+    // Hover tooltip = instant-attention view only: problems, active work,
+    // and notable info. Nominal 'ok' state lives in the dashboard — repeating
+    // it here is noise.
     const groups: Array<[HubSeverity, string]> = [
       ['error', 'Needs attention'],
       ['warn', 'Warnings'],
       ['busy', 'Active'],
       ['info', 'Info'],
-      ['ok', 'Status'],
     ];
     const lines: string[] = [];
     const nProblems = this.problems().length;
