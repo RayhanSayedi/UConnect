@@ -31,7 +31,7 @@ export function renderClangdConfig(opts: ClangdConfigOptions): string {
     '    # this when -Wunused-parameter is active.',
     '    - unused-parameter',
     'Index:',
-    `  Background: ${opts.backgroundIndex ? 'Index' : 'Skip'}`,
+    `  Background: ${opts.backgroundIndex ? 'Build' : 'Skip'}`,
     '',
   ];
   return lines.join('\n');

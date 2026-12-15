@@ -8,7 +8,7 @@ describe('renderClangdConfig', () => {
     const out = renderClangdConfig({ backgroundIndex: true });
     expect(out).toContain('Managed by UConnect');
     expect(out).toContain('- unused-parameter');
-    expect(out).toContain('Background: Index');
+    expect(out).toContain('Background: Build');
   });
 
   it('maps backgroundIndex=false to Index.Background: Skip', () => {
