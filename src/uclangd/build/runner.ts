@@ -157,7 +157,10 @@ export async function buildUclangd(
   });
   void lastLine;
 
-  // Phase: install binaries.
+  // Phase: install binaries + clang resource headers. clangd resolves its
+  // resource dir as <exe>/../lib/clang/<version> — without include/
+  // (stddef.h, stdint.h, …) every TU parses with a broken builtin-header
+  // environment and UE types silently degrade.
   onProgress?.('install: copying binaries…');
   const binDir = path.join(installDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -169,6 +172,11 @@ export async function buildUclangd(
   if (fs.existsSync(indexerSrc)) {
     fs.copyFileSync(indexerSrc, path.join(binDir, `clangd-indexer${platform.exeSuffix}`));
     indexerPath = path.join(binDir, `clangd-indexer${platform.exeSuffix}`);
+  }
+  const clangLibSrc = path.join(buildDir, 'lib', 'clang');
+  if (fs.existsSync(clangLibSrc)) {
+    onProgress?.('install: copying clang resource headers…');
+    fs.cpSync(clangLibSrc, path.join(installDir, 'lib', 'clang'), { recursive: true });
   }
   const clangdPath = path.join(binDir, `clangd${platform.exeSuffix}`);
   onProgress?.(`done: ${clangdPath}`);
