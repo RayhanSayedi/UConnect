@@ -158,6 +158,24 @@
         "command": "uconnect.toggleBuildOptionsButton",
         "title": "UConnect: Toggle Build Options Button",
         "category": "UConnect"
+      },
+      {
+        "command": "uconnect.dashboardReload",
+        "title": "UConnect: Reload",
+        "category": "UConnect",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "uconnect.dashboardTheme",
+        "title": "UConnect: Toggle Dashboard Theme",
+        "category": "UConnect",
+        "icon": "$(color-mode)"
+      },
+      {
+        "command": "uconnect.dashboardSettings",
+        "title": "UConnect: Dashboard Settings",
+        "category": "UConnect",
+        "icon": "$(settings-gear)"
       }
     ],
     "configuration": [
@@ -329,6 +347,23 @@
     }
   ],
     "menus": {
+      "view/title": [
+        {
+          "command": "uconnect.dashboardReload",
+          "when": "view == uconnect.dashboard",
+          "group": "navigation"
+        },
+        {
+          "command": "uconnect.dashboardTheme",
+          "when": "view == uconnect.dashboard",
+          "group": "navigation"
+        },
+        {
+          "command": "uconnect.dashboardSettings",
+          "when": "view == uconnect.dashboard",
+          "group": "navigation"
+        }
+      ],
       "editor/title": [
         {
           "command": "uconnect.buildMenu",

@@ -171,6 +171,14 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
     this.postSource(dirPath, { entries, error, root: sourceRoot });
   }
 
+  /** Toggle the dashboard between custom and plain/native styling. */
+  toggleTheme(): void {
+    if (!this.view) return;
+    try {
+      void this.view.webview.postMessage({ type: 'theme-toggle' });
+    } catch { /* view gone */ }
+  }
+
   private postSource(dirPath: string, payload: object): void {
     if (!this.view) return;
     try {
@@ -196,7 +204,8 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc { padding: 10px 12px 20px; }
 
   .uc-section { margin-bottom: 14px; }
-  .uc-section-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .8px; color: var(--vscode-sideBarTitle-foreground, var(--vscode-descriptionForeground)); padding: 4px 2px 6px; display: flex; align-items: center; gap: 6px; }
+  /* Section titles — plain text flush left, hairline rule after */
+  .uc-section-title { font-size: 11px; font-weight: 600; color: var(--vscode-foreground); padding: 4px 2px 6px; display: flex; align-items: center; gap: 6px; }
   .uc-section-title::after { content: ''; flex: 1; height: 1px; background: var(--vscode-panel-border, rgba(128,128,128,.25)); }
   .uc-section-title .uc-title-text { cursor: default; }
 
@@ -211,13 +220,19 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-dot.ok { background: #4ec9b0; } .uc-dot.warn { background: #d7ba7d; } .uc-dot.err { background: #f48771; } .uc-dot.busy { background: #3794ff; animation: uc-pulse 1s infinite alternate; }
   @keyframes uc-pulse { from { opacity: .4; } to { opacity: 1; } }
 
-  /* Project line inside Status */
-  .uc-proj-line { display: flex; align-items: baseline; gap: 7px; padding: 2px 5px 7px; }
-  .uc-proj-name { font-size: 13px; font-weight: 700; }
-  .uc-proj-engine { font-size: 11px; color: var(--vscode-descriptionForeground); }
-  .uc-proj-none { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 2px 5px 7px; }
-
-  /* Issues */
+  /* Source tree — hierarchy guide lines + left-side arrows */
+  .uc-tree { font-size: 12px; }
+  .uc-children { margin-left: 9px; padding-left: 7px; border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128,128,128,.28)); }
+  .uc-node { display: flex; align-items: center; gap: 3px; padding: 1.5px 4px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+  .uc-node:hover { background: var(--vscode-list-hoverBackground); }
+  .uc-node .codicon { flex: none; }
+  .uc-node.dir > .uc-node-label { font-weight: 500; }
+  .uc-node .uc-node-label { overflow: hidden; text-overflow: ellipsis; }
+  .uc-arrow-slot { width: 12px; flex: none; display: inline-flex; justify-content: center; }
+  .uc-arrow { width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 6px solid var(--vscode-foreground); opacity: .6; transition: transform .12s ease; }
+  .uc-node.dir.open .uc-arrow { transform: rotate(90deg); opacity: .9; }
+  .uc-loading { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 4px 6px; font-style: italic; }
+  .uc-src-empty { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
   .uc-issue { display: flex; gap: 7px; align-items: flex-start; padding: 4px 6px; border-radius: 5px; font-size: 11.5px; line-height: 1.35; }
   .uc-issue:hover { background: var(--vscode-list-hoverBackground); }
   .uc-issue .codicon { flex: none; margin-top: 1px; }
@@ -226,17 +241,11 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-issue .uc-issue-fix { color: var(--vscode-textLink-foreground); cursor: pointer; flex: none; }
   .uc-issue .uc-issue-fix:hover { text-decoration: underline; }
 
-  /* Source tree — hierarchy guide lines */
-  .uc-tree { font-size: 12px; }
-  .uc-children { margin-left: 9px; padding-left: 7px; border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128,128,128,.28)); }
-  .uc-node { display: flex; align-items: center; gap: 3px; padding: 1.5px 4px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
-  .uc-node:hover { background: var(--vscode-list-hoverBackground); }
-  .uc-node .codicon { flex: none; }
-  .uc-node.dir > .uc-node-label { font-weight: 500; }
-  .uc-node .uc-node-label { overflow: hidden; text-overflow: ellipsis; }
-  .uc-chev { width: 13px; flex: none; display: inline-flex; justify-content: center; }
-  .uc-loading { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 4px 6px; font-style: italic; }
-  .uc-src-empty { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
+  /* "Plain" theme — strips custom dressing toward native VS Code look */
+  body.plain .uc-section-title { font-size: var(--vscode-font-size); font-weight: 400; color: var(--vscode-foreground); text-transform: none; letter-spacing: 0; }
+  body.plain .uc-section-title::after { display: none; }
+  body.plain .uc-row:hover, body.plain .uc-node:hover, body.plain .uc-issue:hover { background: transparent; }
+  body.plain .uc-btn { background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); }
 
   /* Tools */
   .uc-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -271,6 +280,12 @@ let state = null;
 const srcCache = new Map();   // dir path -> {entries, error, loading, open}
 let srcRoot = null;
 
+// Restore persisted plain/native theme.
+try {
+  const saved = vscode.getState();
+  if (saved && saved.plain) document.body.classList.add('plain');
+} catch (_) {}
+
 const icon = (name) => '<span class="codicon codicon-' + name + '"></span>';
 
 function esc(s) {
@@ -301,19 +316,19 @@ function render() {
   let html = '';
 
   // ── Status ──────────────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title">' + icon('pulse') + '<span class="uc-title-text">Status</span></div>';
-
-  // Project + engine line (folded in from the old header)
-  if (snap && snap.project) {
-    html += '<div class="uc-proj-line" title="' + esc(snap.project.projectDir) + '">' +
-      '<span class="uc-proj-name">' + esc(snap.project.name) + '</span>' +
-      '<span class="uc-proj-engine">UE ' + esc(snap.engine ? snap.engine.version : '?') +
-      (snap.engine ? ' · ' + esc(snap.engine.rootPath) : '') + '</span></div>';
-  } else {
-    html += '<div class="uc-proj-none">No Unreal project detected — open a .uproject folder.</div>';
-  }
+  html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Status</span></div>';
 
   html += '<div class="uc-rows">';
+
+  // Project + engine — top row of the status list
+  if (snap && snap.project) {
+    const projVal = esc(snap.project.name) + ' · UE ' + esc(snap.engine ? snap.engine.version : '?');
+    const projTip = 'project: ' + snap.project.projectDir +
+      (snap.engine ? '\nengine: ' + snap.engine.rootPath : '');
+    html += row('Project', 'ok', projVal, projTip);
+  } else {
+    html += row('Project', 'warn', 'no project detected', 'Open a folder containing a .uproject file.');
+  }
 
   // UClangd
   const cd = snap && snap.clangd;
@@ -409,7 +424,7 @@ function render() {
 
   // ── Source ──────────────────────────────────────────────────────
   srcRoot = snap && snap.project ? snap.project.projectDir + '/Source' : null;
-  html += '<div class="uc-section"><div class="uc-section-title">' + icon('files') +
+  html += '<div class="uc-section"><div class="uc-section-title">' +
     '<span class="uc-title-text" title="' + esc(srcRoot || 'no project') + '">Source</span></div>';
   if (!srcRoot) {
     html += '<div class="uc-src-empty">No project Source directory.</div>';
@@ -419,7 +434,7 @@ function render() {
   html += '</div>';
 
   // ── Tools ───────────────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title">' + icon('tools') + '<span class="uc-title-text">Tools</span></div>';
+  html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Tools</span></div>';
   html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
   html += '<button class="uc-btn primary" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
   html += '<button class="uc-btn" data-action="build-editor">' + icon('tools') + 'Build Editor</button>';
@@ -469,13 +484,13 @@ function nodeHtml(entry) {
   const cache = srcCache.get(entry.path);
   const loaded = cache && !cache.loading && cache.entries;
   const open = !!(cache && cache.open);
-  // Fixed-width chevron slot keeps file labels aligned with dir labels —
-  // without it files look indented under the preceding folder.
-  const chev = isDir
-    ? '<span class="uc-chev">' + icon(open ? 'chevron-down' : 'chevron-right') + '</span>'
-    : '<span class="uc-chev"></span>';
-  let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
-    chev +
+  // Left-side arrow: ▸ collapsed → ▾ expanded (CSS triangle rotates).
+  // Files get an empty slot of the same width so labels stay aligned.
+  const arrow = isDir
+    ? '<span class="uc-arrow-slot"><span class="uc-arrow"></span></span>'
+    : '<span class="uc-arrow-slot"></span>';
+  let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + (open ? ' open' : '') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
+    arrow +
     icon(isDir ? 'folder' : fileIcon(entry.name)) +
     '<span class="uc-node-label">' + esc(entry.name) + '</span></div>';
   if (isDir && open) {
@@ -553,6 +568,9 @@ window.addEventListener('message', (ev) => {
   if (m.type === 'state') {
     state = m.state;
     render();
+  } else if (m.type === 'theme-toggle') {
+    const plain = document.body.classList.toggle('plain');
+    try { vscode.setState({ plain }); } catch (_) {}
   } else if (m.type === 'source') {
     const cache = srcCache.get(m.dir) || {};
     cache.loading = false;

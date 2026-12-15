@@ -492,6 +492,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });
 
+  context.subscriptions.push(
+    vscode.commands.registerCommand('uconnect.dashboardReload', () =>
+      vscode.commands.executeCommand('workbench.action.reloadWindow')),
+    vscode.commands.registerCommand('uconnect.dashboardTheme', () => dashboard.toggleTheme()),
+    vscode.commands.registerCommand('uconnect.dashboardSettings', () =>
+      vscode.commands.executeCommand('uconnect.openExtensionSettings')),
+  );
+
   indexMonitor.start();
 
   // First-run setup wizard: picks the clangd backend — UClangd source
