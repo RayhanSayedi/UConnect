@@ -34,6 +34,8 @@ export interface ClangdInfo {
   version: string;
   /** Whether this binary is the UConnect-managed download. */
   managed: boolean;
+  /** 'uclangd' for the UConnect/UE-specialized fork, 'clangd' for stock. */
+  kind?: 'uclangd' | 'clangd';
 }
 
 export type CompDbSource =

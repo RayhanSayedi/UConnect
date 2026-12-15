@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import { LogLevel } from './logger';
 
 export interface UConnectConfig {
+  profile: 'full' | 'basic';
+  uclangdPath: string;
   engineSearchPaths: string[];
   preferredEnginePath: string;
   clangdPath: string;
@@ -40,6 +42,8 @@ function read<T>(key: string, fallback: T): T {
 export function getConfig(): UConnectConfig {
   const workers = Math.max(0, Math.min(8, read<number>('clangdIndexWorkers', 1)));
   return {
+    profile: read<'full' | 'basic'>('profile', 'full'),
+    uclangdPath: read<string>('uclangdPath', ''),
     engineSearchPaths: read<string[]>('engineSearchPaths', []),
     preferredEnginePath: read<string>('preferredEnginePath', ''),
     clangdPath: read<string>('clangdPath', ''),
