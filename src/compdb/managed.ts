@@ -68,6 +68,124 @@ function writeSidecar(projectDir: string, flags: string[], extraEntries: Compile
   }
 }
 
+// ---------------------------------------------------------------------------
+// UClangd shared-PCH substitution
+//
+// UBT's VS Code compileCommands reference per-project response files
+// (.vscode/compileCommands_<Project>/*.rsp) that force-include the SharedPCH
+// *source* header — clangd then parses every engine header into each TU's
+// preamble (~30s). UClangd ships a `clang` driver that can emit a compatible
+// .pch from UBT's .gch.rsp; when a fresh <header>.pch sits next to
+// <header>.gch we rewrite the rsp so clangd loads the PCH instead.
+// ---------------------------------------------------------------------------
+
+/** Split a clang-style response file into argv tokens (quotes respected). */
+function rspArgv(content: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuote = false;
+  for (const ch of content) {
+    if (ch === '"') {
+      inQuote = !inQuote;
+      continue;
+    }
+    if (!inQuote && /\s/.test(ch)) {
+      if (cur) { out.push(cur); cur = ''; }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function joinRspArgv(args: string[]): string {
+  return args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ') + '\n';
+}
+
+function freshUclangdPch(headerPath: string): string | null {
+  const gch = `${headerPath}.gch`;
+  const pch = `${headerPath}.pch`;
+  try {
+    const g = fs.statSync(gch);
+    const p = fs.statSync(pch);
+    // .gch is rebuilt by UBT whenever PCH inputs change; require our .pch to
+    // be at least as new or it could serve stale declarations.
+    return p.mtimeMs >= g.mtimeMs ? pch : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * For every @file.rsp referenced by the managed entries, write a rewritten
+ * copy under .vscode/uconnect/rsps/ with `-include <SharedPCH.h>` swapped for
+ * `-include-pch <SharedPCH.h.pch>` when a fresh UClangd PCH exists, and point
+ * the entry at the rewritten file. Returns true when any entry changed.
+ */
+function rewriteRspEntries(entries: CompileCommandEntry[], projectDir: string): boolean {
+  const outDir = path.join(projectDir, MANAGED_DIR, 'rsps');
+  let changed = false;
+  const seen = new Map<string, string>(); // src rsp -> rewritten path
+
+  const rewriteOne = (rspPath: string): string | null => {
+    const cached = seen.get(rspPath);
+    if (cached) return cached;
+    let content: string;
+    try {
+      content = fs.readFileSync(rspPath, 'utf8');
+    } catch {
+      return null;
+    }
+    const args = rspArgv(content);
+    const out: string[] = [];
+    let touched = false;
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '-include' && i + 1 < args.length) {
+        const header = args[i + 1]!;
+        const pch = freshUclangdPch(header);
+        if (pch) {
+          out.push('-include-pch', pch);
+          i++;
+          touched = true;
+          continue;
+        }
+      }
+      out.push(args[i]!);
+    }
+    if (!touched) {
+      seen.set(rspPath, '');
+      return null;
+    }
+    fs.mkdirSync(outDir, { recursive: true });
+    const dest = path.join(outDir, `${path.basename(rspPath)}.uclangd`);
+    fs.writeFileSync(dest, joinRspArgv(out));
+    seen.set(rspPath, dest);
+    return dest;
+  };
+
+  for (const entry of entries) {
+    const rewriteToken = (tok: string): string | null => {
+      if (!tok.startsWith('@')) return null;
+      const rspPath = tok.slice(1);
+      const dest = rewriteOne(rspPath);
+      return dest ? `@${dest}` : null;
+    };
+    if (Array.isArray(entry.arguments)) {
+      for (let i = 0; i < entry.arguments.length; i++) {
+        const r = rewriteToken(entry.arguments[i]!);
+        if (r) { entry.arguments[i] = r; changed = true; }
+      }
+    }
+    if (typeof entry.command === 'string') {
+      const before = entry.command;
+      entry.command = entry.command.replace(/@\S+/g, (m) => rewriteToken(m) ?? m);
+      if (entry.command !== before) changed = true;
+    }
+  }
+  return changed;
+}
+
 /**
  * Create a UConnect-managed normalized copy of a UBT compile_commands.json.
  * Extra flags (e.g. "-std=c++20") are appended to each entry so they take
@@ -96,6 +214,8 @@ export function materializeManagedDb(
   }
   entries.push(...extraEntries);
 
+  const pchSubstituted = rewriteRspEntries(entries, projectDir);
+
   const destDir = path.join(projectDir, MANAGED_DIR);
   fs.mkdirSync(destDir, { recursive: true });
   const dest = managedDbPath(projectDir);
@@ -105,7 +225,7 @@ export function materializeManagedDb(
   writeSidecar(projectDir, extraFlags, extraEntries);
 
   const count = entries.filter((e) => typeof e.file === 'string' && e.file.length > 0).length;
-  log.info(`Materialized managed compile DB: ${dest} (${count} entries, +${extraFlags.length} flags)`);
+  log.info(`Materialized managed compile DB: ${dest} (${count} entries, +${extraFlags.length} flags${pchSubstituted ? ', UClangd PCH' : ''})`);
   return { path: dest, entryCount: count };
 }
 
