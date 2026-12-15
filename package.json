@@ -372,7 +372,7 @@
             "Classic Monokai: pink keywords, green functions, cyan types",
             "Solarized dark: muted low-contrast earthy palette"
           ],
-          "default": "riderDark",
+          "default": "default",
           "description": "Bundled code color scheme applied via editor token color customizations. Only affects syntax colors, never the workbench UI."
         }
       }

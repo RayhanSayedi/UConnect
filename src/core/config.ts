@@ -62,7 +62,7 @@ export function getConfig(): UConnectConfig {
     uhtRestartDelayMs: Math.max(0, read<number>('uhtRestartDelayMs', 2500)),
     uhtTimeoutMs: Math.max(1000, read<number>('uhtTimeoutMs', 600000)),
     logLevel: read<LogLevel>('logLevel', 'info'),
-    editorColorScheme: read<EditorColorScheme>('editorColorScheme', 'riderDark'),
+    editorColorScheme: read<EditorColorScheme>('editorColorScheme', 'default'),
   };
 }
 
