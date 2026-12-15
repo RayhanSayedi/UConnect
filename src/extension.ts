@@ -56,6 +56,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   logger.info('UConnect activating');
 
+  // Apply the bundled color theme once on first run. globalState flag means
+  // a later manual theme change is never overridden on subsequent reloads.
+  const THEME_APPLIED_KEY = 'uconnect.theme.applied';
+  if (context.globalState.get<boolean>(THEME_APPLIED_KEY) !== true) {
+    try {
+      await vscode.workspace.getConfiguration().update(
+        'workbench.colorTheme', 'UConnect Dark', vscode.ConfigurationTarget.Global);
+      await context.globalState.update(THEME_APPLIED_KEY, true);
+      logger.info('Applied bundled color theme');
+    } catch (e) {
+      logger.warn(`Could not apply bundled color theme: ${e}`);
+    }
+  }
+
   // Warn about the standalone clangd extension conflict (read-only check).
   const clangdExt = vscode.extensions.getExtension('llvm-vs-code-extensions.vscode-clangd');
   if (clangdExt?.isActive) {
