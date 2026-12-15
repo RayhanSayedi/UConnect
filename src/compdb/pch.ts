@@ -32,9 +32,12 @@ interface PchJob {
 
 const inFlight = new Set<string>();
 
-function isFresh(pch: string, gch: string): boolean {
+function isFresh(pch: string, gch: string, clangMtime: number): boolean {
   try {
-    return fs.statSync(pch).mtimeMs >= fs.statSync(gch).mtimeMs;
+    const p = fs.statSync(pch).mtimeMs;
+    // The PCH embeds the clang version — a rebuilt driver invalidates it
+    // even when UBT's .gch is unchanged.
+    return p >= fs.statSync(gch).mtimeMs && p >= clangMtime;
   } catch {
     return false;
   }
@@ -54,6 +57,8 @@ export function ensureSharedPchs(projectDir: string, engineRoot: string | null, 
   inFlight.add(projectDir);
 
   const jobs: PchJob[] = [];
+  let clangMtime = 0;
+  try { clangMtime = fs.statSync(clangBin).mtimeMs; } catch { /* ignore */ }
   const intermediate = path.join(projectDir, 'Intermediate', 'Build');
   const walk = (dir: string, depth: number) => {
     if (depth > 8) return;
@@ -66,7 +71,7 @@ export function ensureSharedPchs(projectDir: string, engineRoot: string | null, 
         const base = e.name.slice(0, -'.gch.rsp'.length); // SharedPCH.X.h
         const outPath = path.join(dir, `${base}.pch`);
         const gchPath = path.join(dir, `${base}.gch`);
-        if (!fs.existsSync(gchPath) || !isFresh(outPath, gchPath)) {
+        if (!fs.existsSync(gchPath) || !isFresh(outPath, gchPath, clangMtime)) {
           jobs.push({ rspPath: full, outPath, gchPath });
         }
       }

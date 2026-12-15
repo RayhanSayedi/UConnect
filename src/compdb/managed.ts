@@ -103,15 +103,16 @@ function joinRspArgv(args: string[]): string {
   return args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ') + '\n';
 }
 
-function freshUclangdPch(headerPath: string): string | null {
+function freshUclangdPch(headerPath: string, notBefore = 0): string | null {
   const gch = `${headerPath}.gch`;
   const pch = `${headerPath}.pch`;
   try {
     const g = fs.statSync(gch);
     const p = fs.statSync(pch);
     // .gch is rebuilt by UBT whenever PCH inputs change; require our .pch to
-    // be at least as new or it could serve stale declarations.
-    return p.mtimeMs >= g.mtimeMs ? pch : null;
+    // be at least as new or it could serve stale declarations. `notBefore`
+    // additionally rejects PCHs built by an older clang driver.
+    return p.mtimeMs >= g.mtimeMs && p.mtimeMs >= notBefore ? pch : null;
   } catch {
     return null;
   }
@@ -123,7 +124,7 @@ function freshUclangdPch(headerPath: string): string | null {
  * `-include-pch <SharedPCH.h.pch>` when a fresh UClangd PCH exists, and point
  * the entry at the rewritten file. Returns true when any entry changed.
  */
-function rewriteRspEntries(entries: CompileCommandEntry[], projectDir: string): boolean {
+function rewriteRspEntries(entries: CompileCommandEntry[], projectDir: string, pchNotBefore = 0): boolean {
   const outDir = path.join(projectDir, MANAGED_DIR, 'rsps');
   let changed = false;
   const seen = new Map<string, string>(); // src rsp -> rewritten path
@@ -143,7 +144,7 @@ function rewriteRspEntries(entries: CompileCommandEntry[], projectDir: string): 
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '-include' && i + 1 < args.length) {
         const header = args[i + 1]!;
-        const pch = freshUclangdPch(header);
+        const pch = freshUclangdPch(header, pchNotBefore);
         if (pch) {
           out.push('-include-pch', pch);
           i++;
@@ -197,6 +198,7 @@ export function materializeManagedDb(
   projectDir: string,
   extraFlags: string[],
   extraEntries: CompileCommandEntry[] = [],
+  pchNotBefore = 0,
 ): { path: string; entryCount: number } {
   const raw = fs.readFileSync(sourcePath, 'utf8');
   const entries = JSON.parse(raw) as CompileCommandEntry[];
@@ -214,7 +216,7 @@ export function materializeManagedDb(
   }
   entries.push(...extraEntries);
 
-  const pchSubstituted = rewriteRspEntries(entries, projectDir);
+  const pchSubstituted = rewriteRspEntries(entries, projectDir, pchNotBefore);
 
   const destDir = path.join(projectDir, MANAGED_DIR);
   fs.mkdirSync(destDir, { recursive: true });
@@ -257,6 +259,7 @@ export function syncManagedDb(
   sourceDbPath: string,
   extraFlags: string[],
   extraEntries: CompileCommandEntry[] = [],
+  pchNotBefore = 0,
 ): { path: string; entryCount: number; refreshed: boolean } | null {
   const dest = managedDbPath(projectDir);
   const sidecar = readSidecar(projectDir);
@@ -278,7 +281,7 @@ export function syncManagedDb(
   }
 
   try {
-    const result = materializeManagedDb(sourceDbPath, projectDir, extraFlags, extraEntries);
+    const result = materializeManagedDb(sourceDbPath, projectDir, extraFlags, extraEntries, pchNotBefore);
     return { ...result, refreshed: true };
   } catch (e) {
     log.warn(`Failed to materialize managed compile DB from ${sourceDbPath}`, e);

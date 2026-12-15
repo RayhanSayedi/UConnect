@@ -213,6 +213,9 @@ export async function buildEnvSnapshot(
   let compDb = null;
   let compDbRefreshed = false;
   let rspDir: string | null = null;
+  const uclangdClang = workspace.platform ? findUclangdClang(workspace.platform) : null;
+  let uclangdClangMtime = 0;
+  try { uclangdClangMtime = uclangdClang ? fs.statSync(uclangdClang).mtimeMs : 0; } catch { /* ignore */ }
   if (project) {
     // Keep the UConnect-managed normalized DB in sync with the best UBT source.
     const candidates = discoverCompileDatabases(project);
@@ -238,7 +241,7 @@ export async function buildEnvSnapshot(
           path.join(project.projectDir, 'Intermediate', 'Build'),
         ], platformDir));
       }
-      const synced = syncManagedDb(project.projectDir, sourceDb.path, flags);
+      const synced = syncManagedDb(project.projectDir, sourceDb.path, flags, [], uclangdClangMtime);
       compDbRefreshed = synced?.refreshed ?? false;
       if (compDbRefreshed) {
         log.info(`Refreshed managed compile DB (${flags.join(' ') || 'no extra flags'})`);
@@ -285,8 +288,7 @@ export async function buildEnvSnapshot(
   // Keep UClangd-format shared PCHs in sync with UBT's .gch outputs so
   // clangd can skip re-parsing engine headers (background, non-blocking).
   if (project && clangd) {
-    ensureSharedPchs(project.projectDir, engine?.rootPath ?? null,
-      findUclangdClang(workspace.platform));
+    ensureSharedPchs(project.projectDir, engine?.rootPath ?? null, uclangdClang);
   }
   if (!clangd) {
     issues.push({
