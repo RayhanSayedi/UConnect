@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { ViewState } from '../views';
+import { ViewState } from '../state';
 import { createLogger } from '../../core/logger';
 import { getConfig, onConfigChanged } from '../../core/config';
 import { getPlatform } from '../../platform/paths';
@@ -106,20 +106,6 @@ export class SetupWizard {
         this.postHtml();
         return;
       }
-      case 'use-stock-anyway': {
-        this.state.notice = 'Stock clangd will be used. UClangd features stay off until a UClangd binary is configured.';
-        await this.markDone();
-        this.postHtml();
-        return;
-      }
-      case 'use-managed': {
-        await vscode.commands.executeCommand('uconnect.installManagedClangd');
-        await this.markDone();
-        await this.deps.refresh();
-        await this.deps.restartClangd().catch(() => undefined);
-        this.postHtml();
-        return;
-      }
       case 'skip':
         await this.markDone();
         this.panel?.dispose();
@@ -220,8 +206,8 @@ export class SetupWizard {
     reqs.push(this.reqRow('Unreal project', !!snap?.project, snap?.project?.name ?? 'no .uproject found'));
     reqs.push(this.reqRow('Engine', !!snap?.engine, snap?.engine ? `UE ${snap.engine.version}` : 'none detected'));
     reqs.push(this.reqRow('Compilation DB', !!snap?.compDb, snap?.compDb ? `${snap.compDb.entryCount} TUs` : 'missing — generate via UBT'));
-    reqs.push(this.reqRow('System clangd', !!snap?.clangd && snap.clangd.kind !== 'uclangd',
-      snap?.clangd ? `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd!)' : ''}` : 'none'));
+    reqs.push(this.reqRow('UClangd', snap?.clangd?.kind === 'uclangd',
+      snap?.clangd ? `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd)' : ''}` : 'not found — build or set a custom path'));
 
     const tools: string[] = [];
     for (const [label, bin] of [['git', 'git'], ['cmake', 'cmake'], ['ninja', 'ninja'], ['C++ compiler', 'clang++']] as const) {
@@ -249,20 +235,6 @@ export class SetupWizard {
       <div class="uc-card-desc">Point at a UClangd binary you built yourself (any location).</div>
       <div class="uc-card-status">${cfg.uclangdPath ? esc(cfg.uclangdPath) : 'not set'}</div>
       <button class="uc-btn" data-action="pick-uclangd-path">Choose…</button>
-    </div>`);
-
-    // Card 3 — official clangd (stock, no UClangd features)
-    cards.push(`<div class="uc-card">
-      <div class="uc-card-head"><strong>Official clangd</strong></div>
-      <div class="uc-card-desc">System or downloaded stock clangd. Works with all UConnect features except the UE-semantic UClangd enhancements.</div>
-      <button class="uc-btn" data-action="use-stock-anyway">Use stock clangd</button>
-    </div>`);
-
-    // Card 4 — download managed clangd
-    cards.push(`<div class="uc-card">
-      <div class="uc-card-head"><strong>Download official clangd</strong></div>
-      <div class="uc-card-desc">UConnect-managed clangd + clangd-indexer binaries from the official releases. No build tools needed.</div>
-      <button class="uc-btn" data-action="use-managed">Download &amp; use</button>
     </div>`);
 
     const logHtml = this.state.buildLog.length

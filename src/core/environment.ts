@@ -8,7 +8,7 @@ import { findUprojectFiles, parseUproject, projectNameFromUproject, isUprojectFi
 import { discoverEngines, defaultEngineSearchRoots, isEngineRoot, resolveUbtLauncher, resolveBundledCompiler, resolveProjectGenerator } from '../unreal/engine';
 import { getEngineAdapter } from '../unreal/adapter';
 import { discoverBuildTargets } from '../unreal/targets';
-import { detectClangdForProfile } from '../uclangd/discovery';
+import { detectUeClangd } from '../uclangd/discovery';
 import { ensureClangdConfig } from '../uclangd/clangdConfig';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
 import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags } from '../unreal/includePaths';
@@ -274,11 +274,10 @@ export async function buildEnvSnapshot(
     ensureClangdConfig(project.projectDir, { backgroundIndex: config.clangdBackgroundIndex });
   }
 
-  // clangd — prefers UClangd (explicit path → auto-detect → managed → system).
+  // clangd — UClangd only (custom path → auto-detect). No stock fallback.
   let clangd = null;
   try {
-    const managedPath = path.join(context.globalStorageUri.fsPath, 'clangd');
-    clangd = await detectClangdForProfile(config, managedPath, workspace.platform);
+    clangd = await detectUeClangd(config.uclangdPath, workspace.platform);
   } catch (e) {
     log.warn('clangd detection failed', e);
   }
@@ -286,7 +285,7 @@ export async function buildEnvSnapshot(
     issues.push({
       severity: 'error',
       area: 'clangd',
-      message: 'clangd not found. Install clangd or set "uconnect.clangdPath".',
+      message: 'UClangd not found. Build it via UConnect Setup or set "uconnect.uclangdPath".',
       actionCommand: 'uconnect.showDiagnostics',
     });
   }

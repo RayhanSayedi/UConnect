@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { ViewState } from './views';
+import { ViewState } from './state';
 
 /** Compact status-bar indicator for UConnect's current state. */
 export class UConnectStatusBar {

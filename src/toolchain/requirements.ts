@@ -44,21 +44,22 @@ export function checkRequirements(
   const project = snap?.project ?? null;
   const platformDir = info.isWindows ? 'Windows' : info.isMac ? 'Mac' : 'Linux';
 
-  // clangd — required for all C++ intelligence.
+  // UClangd — required for all C++ intelligence.
   if (snap?.clangd) {
     checks.push({
       id: 'clangd',
-      label: 'clangd',
-      status: 'ok',
-      detail: `${snap.clangd.version}${snap.clangd.managed ? ' (managed)' : ''} — ${snap.clangd.path}`,
+      label: 'UClangd',
+      status: snap.clangd.kind === 'uclangd' ? 'ok' : 'warn',
+      detail: `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd)' : ' (not a UClangd build!)'} — ${snap.clangd.path}`,
+      fixCommand: snap.clangd.kind === 'uclangd' ? undefined : 'uconnect.openSetup',
     });
   } else {
     checks.push({
       id: 'clangd',
-      label: 'clangd',
+      label: 'UClangd',
       status: 'missing',
-      detail: 'No clangd binary found. Install it or enable the managed download.',
-      fixCommand: 'uconnect.installManagedClangd',
+      detail: 'No UClangd binary found. Run UConnect Setup to build or locate one.',
+      fixCommand: 'uconnect.openSetup',
     });
   }
 

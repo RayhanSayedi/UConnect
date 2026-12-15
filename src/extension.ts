@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from './core/logger';
 import { getConfig, onConfigChanged } from './core/config';
@@ -11,21 +10,11 @@ import { IndexMonitor } from './clangd/indexMonitor';
 import { BuildDiagnostics } from './build/diagnostics';
 import { BuildHistoryEntry } from './ui/commands';
 import { UbtRunner } from './build/ubt';
-import { UConnectTreeProvider, ViewState } from './ui/views';
-import { UConnectDashboardProvider } from './ui/dashboard';
 import { UConnectStatusBar } from './ui/statusbar';
+import { ViewState } from './ui/state';
 import { SetupWizard } from './ui/setup/wizard';
 import { registerCommands } from './ui/commands';
-import { UConnectCodeActionProvider } from './ui/codeActions';
-import { UConnectCodeLensProvider } from './ui/codeLens';
-import { DeclarationIndex } from './unreal/declarationIndex';
 import { UhtService } from './unreal/uhtRunner';
-import { UConnectCompletionProvider } from './ui/completion';
-import { UConnectSpecifierCompletionProvider } from './ui/specifierCompletion';
-import { UConnectSpecifierHoverProvider } from './ui/specifierHover';
-import { UConnectSpecifierDiagnostics } from './ui/specifierDiagnostics';
-import { UConnectFunctionSyncProvider, runFunctionSync } from './ui/functionSync';
-import { applyTypeCompletion } from './ui/autoInclude';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
 import { probeToolVersion } from './clangd/discovery';
 import {
@@ -86,11 +75,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const managedIndexerDir = path.join(context.globalStorageUri.fsPath, 'clangd-indexer');
 
   let snapshot: EnvSnapshot | null = null;
-  let indexedEngineRoot: string | null = null;
-  let indexedProjectDir: string | null = null;
-  let declIndex = new DeclarationIndex(null, null, null);
-  const declIndexStoragePath = path.join(context.globalStorageUri.fsPath, 'type_index.json');
-  let declIndexStats: { count: number } | null = null;
   let requirements: RequirementCheck[] = [];
   let engineIndexProgress: { done: number; total: number; paused?: boolean } | null = null;
   let lastBuildResult: string | null = null;
@@ -114,22 +98,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     buildHistory: [...buildHistory],
     requirements,
     engineIndexBuilding: engineIndexProgress,
-    declIndexStats,
     generatedHeaders: uhtService.status(),
   });
 
-  // Both panel implementations are registered; package.json `when` clauses on
-  // the contributed views show only the one matching uconnect.panelStyle.
-  const treeProvider = new UConnectTreeProvider(getState);
-  const dashboard = new UConnectDashboardProvider(getState);
-  context.subscriptions.push(
-    vscode.window.registerTreeDataProvider('uconnect.panel', treeProvider),
-    vscode.window.registerWebviewViewProvider('uconnect.dashboard', dashboard),
-  );
-
+  // No sidebar views yet — Phase F rebuilds the panel around UClangd +
+  // indexer state. Until then the status bar is the only UI surface.
   const refreshAll = () => {
-    treeProvider.refresh();
-    dashboard.refresh();
+    statusBar.update(getState());
   };
 
   // UHT staleness service: watches project Source headers for reflection-thunk
@@ -243,26 +218,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }).catch((e) => logger.warn('clangd restart after compile DB refresh failed', e));
           }, 3000);
         }
-        const engineRoot = snapshot?.engine?.rootPath ?? null;
-        const projectDir = snapshot?.project?.projectDir ?? null;
-        if (engineRoot !== indexedEngineRoot || projectDir !== indexedProjectDir) {
-          indexedEngineRoot = engineRoot;
-          indexedProjectDir = projectDir;
-          declIndex = new DeclarationIndex(
-            engineRoot,
-            projectDir,
-            declIndexStoragePath,
-          );
-          declIndexStats = null;
-          declIndex.warm();
-          void declIndex.ensure()
-            .then(() => {
-              declIndexStats = { count: declIndex.size() };
-              refreshAll();
-              statusBar.update(getState());
-            })
-            .catch((e) => logger.warn('Declaration index build failed', e));
-        }
       } catch (e) {
         logger.error('Environment refresh failed', e);
         vscode.window.showErrorMessage(`UConnect: environment refresh failed: ${e instanceof Error ? e.message : e}`);
@@ -275,7 +230,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return refreshInFlight;
   };
 
-  const CLANGD_KEYS = ['clangdPath', 'clangdManaged', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdIndexPriority', 'clangdEngineIncludes', 'clangdEngineStaticIndex', 'clangdIndexerPath'];
+  const CLANGD_KEYS = ['uclangdPath', 'clangdBackgroundIndex', 'clangdTidy', 'clangdHeaderInsertion', 'clangdStandard', 'clangdExtraFlags', 'clangdIndexWorkers', 'clangdIndexPriority', 'clangdEngineIncludes', 'clangdEngineStaticIndex', 'clangdIndexerPath'];
   const scanMissingGen = (): Set<string> => {
     const missing = new Set<string>();
     for (const [uri, diags] of vscode.languages.getDiagnostics()) {
@@ -404,7 +359,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })(),
     onConfigChanged((e) => {
       logger.setLevel(getConfig().logLevel);
-      if (e.affectsConfiguration('uconnect.specifierValidation')) specifierDiags.refresh();
       void refresh().then(async () => {
         // Restart clangd only when a clangd-affecting setting changed.
         const clangdChanged = CLANGD_KEYS.some((k) => e.affectsConfiguration(`uconnect.${k}`));
@@ -498,124 +452,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
-  // UE specifier misspelling diagnostics — clangd can't see macro args.
-  // CodeLens doesn't auto-refresh on diagnostic changes, so each scan pokes it.
-  const codeLensProvider = new UConnectCodeLensProvider();
-  const plat = getPlatform();
-  const specifierDiags = new UConnectSpecifierDiagnostics(
-    () => codeLensProvider.refresh(),
-    () => snapshot?.project?.projectDir ?? null,
-    plat.isWindows ? 'Windows' : plat.isMac ? 'Mac' : 'Linux',
-  );
-  context.subscriptions.push(
-    { dispose: () => specifierDiags.dispose() },
-    vscode.workspace.onDidOpenTextDocument((d) => specifierDiags.onDidOpen(d)),
-    vscode.workspace.onDidChangeTextDocument((d) => specifierDiags.onDidChange(d.document)),
-    vscode.workspace.onDidCloseTextDocument((d) => specifierDiags.onDidClose(d)),
-    vscode.window.onDidChangeTextEditorSelection((e) => specifierDiags.onSelectionChanged(e.textEditor)),
-  );
-  logger.info('UE specifier diagnostics registered');
-
-  // UE-aware quick fixes for clangd diagnostics (forward declare, module dep,
-  // plugin enable, add include). Registered for cpp/c since clangd serves both.
-  const codeActionProvider = new UConnectCodeActionProvider({
-    getSnapshot: () => snapshot,
-    getDeclIndex: () => declIndex,
-  });
-  if (getConfig().ueQuickFixes) {
-    context.subscriptions.push(
-      vscode.languages.registerCodeActionsProvider(
-        // All file documents — filtered by extension inside the provider so
-        // clangd diagnostics are covered regardless of language id quirks.
-        [{ scheme: 'file' }],
-        codeActionProvider,
-      ),
-    );
-    logger.info('UE quick-fix code action provider registered');
-  }
-
-  // Rider-style type-name completion from the lightweight declaration index
-  // (engine + project headers). Supplements clangd's semantic completions.
-  context.subscriptions.push(
-    vscode.languages.registerCompletionItemProvider(
-      [{ language: 'cpp' }, { language: 'c' }, { language: 'cuda' }, { language: 'objective-c' }, { language: 'objective-cpp' }],
-      new UConnectCompletionProvider(() => declIndex),
-    ),
-  );
-  logger.info('UE type completion provider registered');
-
-  // UE reflection-macro specifier completion (UPROPERTY/UFUNCTION/UCLASS/
-  // USTRUCT args) — clangd can't complete inside unexpanded macro arguments.
-  context.subscriptions.push(
-    vscode.languages.registerCompletionItemProvider(
-      [{ language: 'cpp' }, { language: 'c' }, { language: 'cuda' }, { language: 'objective-c' }, { language: 'objective-cpp' }],
-      new UConnectSpecifierCompletionProvider(),
-    ),
-  );
-  logger.info('UE specifier completion provider registered');
-
-  // Hover docs for specifier names inside macro args — same blind spot as
-  // completion: macro arguments aren't C++, so clangd has nothing to show.
-  context.subscriptions.push(
-    vscode.languages.registerHoverProvider(
-      [{ language: 'cpp' }, { language: 'c' }, { language: 'cuda' }, { language: 'objective-c' }, { language: 'objective-cpp' }],
-      new UConnectSpecifierHoverProvider(),
-    ),
-  );
-  logger.info('UE specifier hover provider registered');
-
-  // Rider-style auto-import: runs after a declaration-index completion is
-  // accepted — inserts the #include and offers module/plugin fixes.
-  context.subscriptions.push(
-    vscode.commands.registerCommand('uconnect.acceptTypeCompletion', (info: Parameters<typeof applyTypeCompletion>[0]) =>
-      applyTypeCompletion(info, { getSnapshot: () => snapshot }).catch((e) =>
-        logger.warn('Auto-include failed', e))
-    ),
-  );
-
-  // Inline "UConnect: fix <Type>" lenses — guaranteed-visible quick fixes.
-  context.subscriptions.push(
-    vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], codeLensProvider),
-    vscode.commands.registerCommand('uconnect.applyTypeFix', async (uri: vscode.Uri, line: number, _typeName: string) => {
-      try {
-        // Open the standard quick-fix menu (Ctrl+.) at the diagnostic line —
-        // shows clangd's and UConnect's fixes together, like the lightbulb.
-        const doc = await vscode.workspace.openTextDocument(uri);
-        const editor = await vscode.window.showTextDocument(doc);
-        const pos = new vscode.Position(line, 0);
-        editor.selection = new vscode.Selection(pos, pos);
-        // Minimal scroll — only if the line is outside the viewport.
-        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-        await vscode.commands.executeCommand('editor.action.quickFix');
-      } catch (e) {
-        logger.error('applyTypeFix failed', e);
-        vscode.window.showErrorMessage(`UConnect: quick fix failed: ${e instanceof Error ? e.message : e}`);
-      }
-    }),
-  );
-
-  // Header↔cpp function pair sync — "Implement in Foo.cpp" /
-  // "Declare in Foo.h" lenses on unmatched functions. Counterpart edits
-  // don't retrigger lenses for this doc, so refresh on any cpp/h change.
-  const funcSyncProvider = new UConnectFunctionSyncProvider(() => snapshot);
-  let funcSyncTimer: NodeJS.Timeout | undefined;
-  context.subscriptions.push(
-    funcSyncProvider,
-    vscode.languages.registerCodeLensProvider([{ scheme: 'file' }], funcSyncProvider),
-    vscode.commands.registerCommand('uconnect.functionSync', (args: Parameters<typeof runFunctionSync>[0]) =>
-      runFunctionSync(args, { onHeaderChanged: (p) => uhtService.onHeaderChanged(p) })),
-    vscode.workspace.onDidChangeTextDocument((e) => {
-      if (!/\.(h|hh|hpp|hxx|c|cc|cpp|cxx)$/i.test(e.document.fileName)) return;
-      if (funcSyncTimer) clearTimeout(funcSyncTimer);
-      funcSyncTimer = setTimeout(() => funcSyncProvider.refresh(), 600);
-    }),
-    vscode.workspace.onDidSaveTextDocument(() => funcSyncProvider.refresh()),
-    vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('uconnect.functionSync')) funcSyncProvider.refresh();
-    }),
-  );
-  logger.info('UE function sync provider registered');
-
   const commandDisposables = registerCommands({
     getSnapshot: () => snapshot,
     refresh,
@@ -647,15 +483,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       statusBar.update(getState());
     },
     getEngineIndexProgress: () => engineIndexProgress,
-    rebuildDeclIndex: async () => {
-      try { fs.rmSync(declIndexStoragePath, { force: true }); } catch { /* ignore */ }
-      declIndex = new DeclarationIndex(indexedEngineRoot, indexedProjectDir, declIndexStoragePath);
-      declIndexStats = null;
-      await declIndex.ensure();
-      declIndexStats = { count: declIndex.size() };
-      refreshAll();
-      statusBar.update(getState());
-    },
     regenerateGeneratedHeaders: () => uhtService.runNow(),
   });
   context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });

@@ -4,7 +4,6 @@ import { execFile } from 'child_process';
 import { ClangdInfo } from '../core/types';
 import { Logger } from '../core/logger';
 import { exeCandidates, expandHome, pathEnvEntries, PlatformInfo } from '../platform/paths';
-import { detectClangd, findClangdBinary, probeClangdVersion } from '../clangd/discovery';
 
 const log = new Logger('uclangd.discovery');
 
@@ -71,11 +70,11 @@ function looksLikeUclangdPath(binaryPath: string, info: PlatformInfo): boolean {
   return uclangdDirs(info).some((d) => binaryPath.startsWith(d + path.sep));
 }
 
-async function toClangdInfo(binaryPath: string, info: PlatformInfo, managed: boolean): Promise<ClangdInfo> {
+async function toClangdInfo(binaryPath: string, info: PlatformInfo): Promise<ClangdInfo> {
   const probe = await probeBinary(binaryPath);
   const kind: 'uclangd' | 'clangd' =
     probe.isUclangd || looksLikeUclangdPath(binaryPath, info) ? 'uclangd' : 'clangd';
-  return { path: binaryPath, version: probe.version ?? 'unknown', managed, kind };
+  return { path: binaryPath, version: probe.version ?? 'unknown', managed: false, kind };
 }
 
 /** Resolve an explicit path setting that may point at a file or a directory. */
@@ -93,78 +92,41 @@ function resolveExplicitPath(explicit: string, info: PlatformInfo): string | nul
 }
 
 /**
- * UClangd-first clangd selection, in precedence order:
- *   1. uconnect.uclangdPath   (explicit UClangd)
- *   2. uconnect.clangdPath    (explicit stock/custom — respected verbatim)
- *   3. UClangd auto-detect     (~/.local/share/uclangd, ~/.local/bin, PATH 'uclangd')
- *   4. managed download        (when uconnect.clangdManaged)
- *   5. system clangd           (PATH + well-known dirs)
+ * UClangd-only clangd selection, in precedence order:
+ *   1. uconnect.uclangdPath  (explicit custom path — file or directory)
+ *   2. UClangd auto-detect    (~/.local/share/uclangd, ~/.local/bin, PATH 'uclangd')
  *
- * `kind` is 'uclangd' when the binary self-identifies or lives in a UClangd
- * location; explicit clangdPath pointing at a UClangd binary is still honored.
+ * Stock/system clangd is intentionally not a fallback — UConnect requires
+ * UClangd. `kind` still reports what the binary actually is, so a custom
+ * path pointing at a stock clangd is surfaced honestly in the UI.
  */
-export async function detectClangdFull(
+export async function detectUeClangd(
   uclangdPath: string,
-  clangdPath: string,
-  managedPath: string | null,
   info: PlatformInfo,
   pathEnv: string | undefined = process.env.PATH,
 ): Promise<ClangdInfo | null> {
-  // 1. Explicit UClangd path.
+  // 1. Explicit custom path.
   const up = uclangdPath.trim();
   if (up) {
     const p = resolveExplicitPath(up, info);
-    if (p) return toClangdInfo(p, info, false);
+    if (p) return toClangdInfo(p, info);
     log.warn(`Configured uclangdPath "${up}" not found or not executable`);
   }
 
-  // 2. Explicit clangd path (user override — wins over auto-detection).
-  const cp = clangdPath.trim();
-  if (cp) {
-    const p = findClangdBinary(cp, info);
-    if (p) return toClangdInfo(p, info, false);
-    log.warn(`Configured clangdPath "${cp}" not found or not executable`);
-  }
-
-  // 3. UClangd auto-detect: install dirs, then PATH entries named 'uclangd'.
+  // 2. UClangd auto-detect: install dirs, then PATH entries named 'uclangd'.
   for (const dir of uclangdDirs(info)) {
     for (const name of ['uclangd', 'clangd']) {
       const hit = resolveCandidate(path.join(dir, name), info);
       if (hit) {
         log.info(`UClangd auto-detected: ${hit}`);
-        return toClangdInfo(hit, info, false);
+        return toClangdInfo(hit, info);
       }
     }
   }
   for (const dir of pathEnvEntries(pathEnv)) {
     for (const c of exeCandidates(path.join(dir, 'uclangd'), info)) {
-      if (isExecutableFile(c)) return toClangdInfo(c, info, false);
+      if (isExecutableFile(c)) return toClangdInfo(c, info);
     }
-  }
-
-  // 4+5. Managed download, then system clangd — shared chain, tagged 'clangd'.
-  const fallback = await detectClangd('', managedPath, info);
-  if (fallback) {
-    // Re-probe cheaply for a uclangd marker (e.g. user replaced the managed
-    // binary); version was already probed but marker needs full stdout.
-    const probe = await probeBinary(fallback.path);
-    return { ...fallback, kind: probe.isUclangd ? 'uclangd' : 'clangd' };
   }
   return null;
 }
-
-/** Convenience wrapper matching detectClangd's call shape. */
-export async function detectClangdForProfile(
-  config: { uclangdPath: string; clangdPath: string; clangdManaged: boolean },
-  managedPath: string | null,
-  info: PlatformInfo,
-): Promise<ClangdInfo | null> {
-  return detectClangdFull(
-    config.uclangdPath,
-    config.clangdPath,
-    config.clangdManaged ? managedPath : null,
-    info,
-  );
-}
-
-export { probeClangdVersion };

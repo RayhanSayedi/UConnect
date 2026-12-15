@@ -5,8 +5,6 @@ export interface UConnectConfig {
   uclangdPath: string;
   engineSearchPaths: string[];
   preferredEnginePath: string;
-  clangdPath: string;
-  clangdManaged: boolean;
   clangdBackgroundIndex: boolean;
   clangdIndexWorkers: number;
   clangdIndexPriority: 'background' | 'low' | 'normal';
@@ -18,7 +16,6 @@ export interface UConnectConfig {
   clangdEngineStaticIndex: boolean;
   clangdIndexerPath: string;
   engineIndexThreads: number;
-  ueQuickFixes: boolean;
   autoGenerateCompilationDatabase: boolean;
   clangdStandard: string;
   clangdExtraFlags: string[];
@@ -27,7 +24,6 @@ export interface UConnectConfig {
   uhtDebounceMs: number;
   uhtRestartDelayMs: number;
   uhtTimeoutMs: number;
-  specifierValidation: boolean;
   logLevel: LogLevel;
 }
 
@@ -44,8 +40,6 @@ export function getConfig(): UConnectConfig {
     uclangdPath: read<string>('uclangdPath', ''),
     engineSearchPaths: read<string[]>('engineSearchPaths', []),
     preferredEnginePath: read<string>('preferredEnginePath', ''),
-    clangdPath: read<string>('clangdPath', ''),
-    clangdManaged: read<boolean>('clangdManaged', false),
     clangdBackgroundIndex: read<boolean>('clangdBackgroundIndex', true),
     clangdIndexWorkers: workers,
     clangdIndexPriority: read<'background' | 'low' | 'normal'>('clangdIndexPriority', 'background'),
@@ -57,7 +51,6 @@ export function getConfig(): UConnectConfig {
     clangdEngineStaticIndex: read<boolean>('clangdEngineStaticIndex', true),
     clangdIndexerPath: read<string>('clangdIndexerPath', ''),
     engineIndexThreads: Math.max(0, Math.min(16, read<number>('engineIndexThreads', 0))),
-    ueQuickFixes: read<boolean>('ueQuickFixes', true),
     autoGenerateCompilationDatabase: read<boolean>('autoGenerateCompilationDatabase', true),
     clangdStandard: read<string>('clangdStandard', 'c++20'),
     clangdExtraFlags: read<string[]>('clangdExtraFlags', []),
@@ -66,7 +59,6 @@ export function getConfig(): UConnectConfig {
     uhtDebounceMs: Math.max(0, read<number>('uhtDebounceMs', 750)),
     uhtRestartDelayMs: Math.max(0, read<number>('uhtRestartDelayMs', 2500)),
     uhtTimeoutMs: Math.max(1000, read<number>('uhtTimeoutMs', 600000)),
-    specifierValidation: read<boolean>('specifierValidation', true),
     logLevel: read<LogLevel>('logLevel', 'info'),
   };
 }

@@ -1,0 +1,31 @@
+import { EnvSnapshot } from '../core/types';
+import { IndexStatus } from '../clangd/indexMonitor';
+import type { UclangdServerInfo } from '../clangd/manager';
+import { BuildHistoryEntry } from './commands';
+import { RequirementCheck } from '../toolchain/requirements';
+
+/** Shared view state passed to UI providers (status bar, future panels). */
+export interface ViewState {
+  snapshot: EnvSnapshot | null;
+  clangdState: 'stopped' | 'starting' | 'running' | 'error';
+  clangdError: string | null;
+  /** Capabilities advertised by UClangd via uclangd/serverInfo. */
+  uclangdInfo?: UclangdServerInfo | null;
+  isBuilding: boolean;
+  lastBuildResult: string | null;
+  index: IndexStatus | null;
+  buildHistory: BuildHistoryEntry[];
+  requirements: RequirementCheck[];
+  engineIndexBuilding: { done: number; total: number; paused?: boolean } | null;
+  generatedHeaders: {
+    staleCount: number;
+    trackedCount: number;
+    uhtRunning: boolean;
+    lastRunAt: number | null;
+    lastRunOk: boolean | null;
+    uhtElapsedMs: number;
+    uhtEtaMs: number | null;
+    nextAnalyzeInMs: number | null;
+    restartInMs: number | null;
+  } | null;
+}

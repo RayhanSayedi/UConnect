@@ -10,7 +10,7 @@ import { getPlatform } from '../platform/paths';
 import { defaultEngineSearchRoots, discoverEngines } from '../unreal/engine';
 import { generateCompilationDatabase } from '../compdb/generate';
 import { ClangdManager } from '../clangd/manager';
-import { installManagedClangd, installManagedClangdIndexer } from '../clangd/install';
+import { installManagedClangdIndexer } from '../clangd/install';
 import { IndexMonitor } from '../clangd/indexMonitor';
 import { probeToolVersion } from '../clangd/discovery';
 import {
@@ -43,7 +43,6 @@ export interface CommandContext {
   managedIndexerDir: string;
   setEngineIndexProgress: (p: { done: number; total: number; paused?: boolean } | null) => void;
   getEngineIndexProgress?: () => { done: number; total: number; paused?: boolean } | null;
-  rebuildDeclIndex: () => Promise<void>;
   regenerateGeneratedHeaders: () => Promise<{ ran: boolean; detail: string }>;
 }
 
@@ -157,49 +156,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     vscode.window.showInformationMessage(`UConnect clangd\n${lines}`);
   }));
 
-  disposables.push(vscode.commands.registerCommand('uconnect.installManagedClangd', async () => {
-    const ok = await vscode.window.showWarningMessage(
-      'Download the latest clangd release binary (~120 MB) from GitHub into UConnect global storage?',
-      { modal: true },
-      'Download'
-    );
-    if (ok !== 'Download') return;
-    const target = path.join(ctx.extensionContext.globalStorageUri.fsPath, 'clangd');
-    try {
-      const result = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: 'UConnect: downloading clangd…', cancellable: false },
-        (progress) => installManagedClangd(target, undefined, (p) => {
-          if (p.total) {
-            const pct = Math.round((p.received / p.total) * 100);
-            progress.report({ message: `${pct}% (${(p.received / 1024 / 1024).toFixed(0)} / ${(p.total / 1024 / 1024).toFixed(0)} MB)` });
-          } else {
-            progress.report({ message: `${(p.received / 1024 / 1024).toFixed(0)} MB downloaded` });
-          }
-        }),
-      );
-      const enable = await vscode.window.showInformationMessage(
-        `Installed managed clangd (${result.version}). Enable it in UConnect settings?`,
-        'Enable', 'Later'
-      );
-      if (enable === 'Enable') {
-        await vscode.workspace.getConfiguration('uconnect').update('clangdManaged', true, vscode.ConfigurationTarget.Global);
-      }
-      await ctx.refresh();
-    } catch (e) {
-      vscode.window.showErrorMessage(`UConnect: clangd install failed: ${e instanceof Error ? e.message : e}`);
-    }
-  }));
-
   disposables.push(vscode.commands.registerCommand('uconnect.buildEditor', () => runBuild(ctx, 'editor')));
   disposables.push(vscode.commands.registerCommand('uconnect.buildGame', () => runBuild(ctx, 'game')));
-
-  disposables.push(vscode.commands.registerCommand('uconnect.togglePanelStyle', async () => {
-    const cfg = vscode.workspace.getConfiguration('uconnect');
-    const current = cfg.get<string>('panelStyle', 'webview');
-    const next = current === 'webview' ? 'tree' : 'webview';
-    await cfg.update('panelStyle', next, vscode.ConfigurationTarget.Global);
-    vscode.window.showInformationMessage(`UConnect: panel style → ${next}`);
-  }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.openExtensionSettings', () =>
     vscode.commands.executeCommand('workbench.action.openSettings', '@ext:uconnect-dev.uconnect')));
@@ -326,11 +284,6 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       }).catch((e) => log.error('clangd restart after index clear failed', e));
     }
     vscode.window.showInformationMessage(`UConnect: cleared ${removed} index shards; clangd restarted.`);
-  }));
-
-  disposables.push(vscode.commands.registerCommand('uconnect.rebuildDeclIndex', async () => {
-    await ctx.rebuildDeclIndex();
-    vscode.window.showInformationMessage('UConnect: declaration index rebuilt.');
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.regenerateGeneratedHeaders', async () => {
