@@ -145,6 +145,9 @@ export function engineIndexFlags(
   const definitionsHeader = findEngineDefinitionsHeader(engine.rootPath, platformDir, projectDir);
 
   const flags: string[] = [];
+  // Real UBT toolchain flags harvested from a project .o.rsp — without them
+  // the indexer uses host libstdc++/glibc instead of UE's bundled SDK.
+  if (projectDir) flags.push(...harvestUbtToolchainFlags(projectDir, engine.rootPath));
   if (definitionsHeader) flags.push('-include', definitionsHeader);
   if (standard) flags.push(`-std=${standard}`);
   flags.push(...includeFlags(dirs));
@@ -191,6 +194,201 @@ export function prepareEngineIndexDb(
 
   log.info(`Engine index DB: ${headers.length} header TUs -> ${p.dbPath} (${definitionsHeader ? 'definitions header found' : 'NO definitions header'})`);
   return { dbPath: p.dbPath, rspPath: p.rspPath, headerCount: headers.length, definitionsHeader };
+}
+
+// ---------------------------------------------------------------------------
+// UBT .o.rsp toolchain harvest
+// ---------------------------------------------------------------------------
+//
+// Engine .o.rsp files are cleaned after UBT builds, but project .o.rsp files
+// persist under <Project>/Intermediate/Build. They carry the exact toolchain
+// flags engine headers need (-nostdinc++, bundled libc++ -isystem, --sysroot,
+// -target, -f/-m codegen flags). The engine index rsp historically lacked
+// them, so clangd-indexer parsed engine headers against the HOST libstdc++/
+// glibc instead of UE's bundled SDK — subtle AST differences, wrong STL decls.
+
+/** Tokenize a UBT response file: whitespace-separated, "..." quoting, @file
+ * expansion (relative to the including file's dir, depth-limited). */
+function rspTokens(file: string, depth = 0): string[] {
+  if (depth > 4) return [];
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const dir = path.dirname(file);
+  const out: string[] = [];
+  let cur = '';
+  let has = false;
+  let quote = false;
+  const flush = () => {
+    if (has) {
+      if (cur.startsWith('@') && cur.length > 1) {
+        out.push(...rspTokens(path.resolve(dir, cur.slice(1)), depth + 1));
+      } else {
+        out.push(cur);
+      }
+    }
+    cur = '';
+    has = false;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === '"') quote = false;
+      else cur += c;
+      continue;
+    }
+    if (c === '"') { quote = true; has = true; continue; }
+    if (c === '\\' && i + 1 < text.length) { cur += text[++i]; has = true; continue; }
+    if (/\s/.test(c)) { flush(); continue; }
+    cur += c;
+    has = true;
+  }
+  flush();
+  return out;
+}
+
+/** Flags that consume the NEXT token as a non-path value we keep verbatim. */
+const RSP_VALUE_FLAGS = new Set(['-target', '-stdlib', '-rtlib', '-unwindlib', '-D', '-U']);
+/** Separate-token path flags whose value must be absolutized. */
+const RSP_PATH_FLAGS = new Set([
+  '-I', '-isystem', '-isystem-after', '-idirafter', '-iprefix',
+  '-iwithprefix', '-iwithprefixbefore', '-isysroot', '-iframework', '-F',
+  '--sysroot', '--gcc-toolchain',
+]);
+/** Flags dropped together with their separate value. */
+const RSP_DROP_WITH_VALUE = new Set([
+  '-o', '-MF', '-MT', '-MQ', '-include', '-include-pch', '-x', '-u',
+  '-Xclang', '-Xassembler', '-Xlinker', '-Xpreprocessor', '-Xcuda-ptxas',
+  '-Xcuda-device-only', '-dependency-file', '-ivfsoverlay',
+]);
+/** Joined-form path prefixes, longest first so -isystem-after wins over
+ * -isystem and -iwithprefixbefore over -iwithprefix. */
+const RSP_JOINED_PATH_PREFIXES = [
+  '-iwithprefixbefore', '-iwithprefix', '-isystem-after', '-isystem',
+  '-idirafter', '-iprefix', '-isysroot', '-iframework', '-I',
+  '--sysroot=', '--gcc-toolchain=',
+];
+
+/** -f flags that must not reach the indexer (diagnostics cosmetics, coverage,
+ * LTO/module machinery, prefix remaps irrelevant to indexing). */
+function isDeniedFArg(arg: string): boolean {
+  const denied = [
+    '-fdiagnostics', '-fmacro-prefix-map', '-ffile-prefix-map',
+    '-fcoverage', '-fprofile', '-fsanitize', '-flto', '-fmodules',
+    '-fmodule-', '-fwhole-program',
+  ];
+  return denied.some((d) => arg === d || arg.startsWith(d));
+}
+
+function keepRspArg(arg: string): boolean {
+  if (arg === '-nostdinc++' || arg === '-pthread' || arg === '-fPIC' || arg === '-fpic') return true;
+  if (arg.startsWith('-D') || arg.startsWith('-U')) return arg.length > 2;
+  if (arg.startsWith('--sysroot=') || arg.startsWith('--gcc-toolchain=')) return true;
+  if (arg.startsWith('-stdlib=') || arg.startsWith('-rtlib=') || arg.startsWith('-unwindlib=')) return true;
+  if (arg.startsWith('-target=')) return true;
+  if (arg.startsWith('-m') && !arg.startsWith('-mllvm')) return true; // -msse4.2 etc.
+  if (arg.startsWith('-f') && !isDeniedFArg(arg)) return true;
+  return false;
+}
+
+const toolchainCache = new Map<string, string[]>();
+
+/**
+ * Harvest toolchain flags from the best project .o.rsp under
+ * <projectDir>/Intermediate/Build. Returns flags with engine-relative paths
+ * absolutized against <engineRoot>/Engine/Source (UBT's working dir).
+ * Empty when no built project exists — callers keep their fallback flags.
+ */
+export function harvestUbtToolchainFlags(
+  projectDir: string,
+  engineRoot: string,
+): string[] {
+  const cacheKey = `${projectDir}|${engineRoot}`;
+  const hit = toolchainCache.get(cacheKey);
+  if (hit) return hit;
+
+  const buildRoot = path.join(projectDir, 'Intermediate', 'Build');
+  const rsps: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 10 || rsps.length > 64) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!e.name.startsWith('.') && e.name !== 'Saved') walk(full, depth + 1);
+      } else if (e.isFile() && e.name.endsWith('.o.rsp')) {
+        rsps.push(full);
+      }
+    }
+  };
+  walk(buildRoot, 0);
+  if (rsps.length === 0) {
+    toolchainCache.set(cacheKey, []);
+    return [];
+  }
+
+  // Prefer UnrealEditor/Development project-module TUs — they carry the
+  // full editor toolchain (correct -isystem libc++, sysroot, defines).
+  const score = (p: string) =>
+    (p.includes('/UnrealEditor/') ? 4 : 0) +
+    (p.includes('/Development/') ? 2 : 0) +
+    (p.includes('/UnrealGame/') ? 1 : 0);
+  rsps.sort((a, b) => score(b) - score(a));
+
+  const engineSrc = path.join(engineRoot, 'Engine', 'Source');
+  const abs = (p: string) =>
+    path.isAbsolute(p) ? p : path.resolve(engineSrc, p);
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (flag: string, value?: string) => {
+    const pair = value === undefined ? flag : `${flag} ${value}`;
+    if (seen.has(pair)) return;
+    seen.add(pair);
+    out.push(flag);
+    if (value !== undefined) out.push(value);
+  };
+
+  const raw = rspTokens(rsps[0]!);
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i]!;
+    if (RSP_DROP_WITH_VALUE.has(a)) { i++; continue; }
+    if (RSP_PATH_FLAGS.has(a)) {
+      if (i + 1 < raw.length) push(a, abs(raw[++i]!));
+      continue;
+    }
+    if (RSP_VALUE_FLAGS.has(a)) {
+      if (i + 1 < raw.length) push(a, raw[++i]!);
+      continue;
+    }
+    // Joined forms: -isystem<path>, -I<path>, --sysroot=<path>, -DNAME=V.
+    let handled = false;
+    for (const prefix of RSP_JOINED_PATH_PREFIXES) {
+      if (!a.startsWith(prefix) || a.length === prefix.length) continue;
+      let val = a.slice(prefix.length);
+      if (val.startsWith('=')) val = val.slice(1);
+      if (val.startsWith('-') || val.length === 0) break; // flag-like: not a path
+      const flag = prefix.endsWith('=') ? prefix.slice(0, -1) : prefix;
+      push(flag, abs(val));
+      handled = true;
+      break;
+    }
+    if (handled) continue;
+    if (keepRspArg(a)) { push(a); continue; }
+    // Unknown/dropped flags and bare operands are skipped.
+  }
+
+  toolchainCache.set(cacheKey, out);
+  log.info(`Harvested ${out.length} toolchain flags from ${path.basename(rsps[0]!)} (${rsps.length} rsps found)`);
+  return out;
 }
 
 /**
