@@ -233,6 +233,25 @@ export function materializeManagedDb(
  * Ensure a managed DB exists and is fresher than its UBT source.
  * Returns the managed path when up-to-date or newly written; null on failure.
  */
+/** Newest mtime among UClangd-generated SharedPCH .pch files, or 0. */
+function newestSharedPchMtime(projectDir: string): number {
+  let newest = 0;
+  const walk = (dir: string, depth: number) => {
+    if (depth > 8) return;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full, depth + 1);
+      else if (e.isFile() && e.name.startsWith('SharedPCH.') && e.name.endsWith('.pch')) {
+        try { newest = Math.max(newest, fs.statSync(full).mtimeMs); } catch { /* ignore */ }
+      }
+    }
+  };
+  walk(path.join(projectDir, 'Intermediate', 'Build'), 0);
+  return newest;
+}
+
 export function syncManagedDb(
   projectDir: string,
   sourceDbPath: string,
@@ -246,7 +265,10 @@ export function syncManagedDb(
   try {
     const srcMtime = fs.statSync(sourceDbPath).mtimeMs;
     const destMtime = fs.statSync(dest).mtimeMs;
-    if (destMtime >= srcMtime && !flagsChanged && !extrasChanged) {
+    // A freshly generated UClangd .pch also forces re-materialization so the
+    // rsp rewrite picks it up without waiting for a UBT regen.
+    const pchChanged = newestSharedPchMtime(projectDir) > destMtime;
+    if (destMtime >= srcMtime && !flagsChanged && !extrasChanged && !pchChanged) {
       // Managed copy is current — count entries cheaply.
       const entries = JSON.parse(fs.readFileSync(dest, 'utf8')) as unknown[];
       return { path: dest, entryCount: Array.isArray(entries) ? entries.length : 0, refreshed: false };

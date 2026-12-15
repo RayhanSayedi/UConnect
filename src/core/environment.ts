@@ -14,6 +14,7 @@ import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } fro
 import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags } from '../unreal/includePaths';
 
 import { syncManagedDb } from '../compdb/managed';
+import { ensureSharedPchs, findUclangdClang } from '../compdb/pch';
 import { detectEngineIndex } from '../index/engineIndex';
 import { isCompileDbStale } from '../compdb/staleness';
 import { Logger } from './logger';
@@ -280,6 +281,12 @@ export async function buildEnvSnapshot(
     clangd = await detectUeClangd(config.uclangdPath, workspace.platform);
   } catch (e) {
     log.warn('clangd detection failed', e);
+  }
+  // Keep UClangd-format shared PCHs in sync with UBT's .gch outputs so
+  // clangd can skip re-parsing engine headers (background, non-blocking).
+  if (project && clangd) {
+    ensureSharedPchs(project.projectDir, engine?.rootPath ?? null,
+      findUclangdClang(workspace.platform));
   }
   if (!clangd) {
     issues.push({
