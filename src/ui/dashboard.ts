@@ -20,7 +20,20 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | null = null;
   private pendingState: ViewState | null = null;
 
-  constructor(private readonly getState: () => ViewState) {}
+  // UI state persisted extension-host-side (webview getState/setState does
+  // not survive the WebviewView being disposed on sidebar switches).
+  private uiH: { source?: number; tools?: number } = {};
+  private openDirs = new Set<string>();
+
+  constructor(
+    private readonly getState: () => ViewState,
+    private readonly storage?: vscode.Memento,
+  ) {
+    const h = storage?.get<{ source?: number; tools?: number }>('uconnect.ui.heights');
+    if (h && typeof h === 'object') this.uiH = { ...h };
+    const dirs = storage?.get<string[]>('uconnect.ui.openDirs');
+    if (Array.isArray(dirs)) this.openDirs = new Set(dirs.filter((d) => typeof d === 'string'));
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -46,6 +59,11 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
     try {
       if (msg?.type === 'ready') {
         this.push(this.getState());
+        this.postUiState();
+        return;
+      }
+      if (msg?.type === 'ui-state') {
+        this.onUiState(msg);
         return;
       }
       if (msg?.type === 'action') {
@@ -133,6 +151,29 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
     this.postSource(dirPath, { entries: listing.entries, error: listing.error, root: listing.root });
   }
 
+  private onUiState(msg: any): void {
+    const h = msg?.h;
+    if (h && typeof h === 'object') {
+      for (const k of ['source', 'tools'] as const) {
+        const v = Number(h[k]);
+        if (Number.isFinite(v) && v > 0) this.uiH[k] = Math.round(v);
+        else delete this.uiH[k];
+      }
+    }
+    if (Array.isArray(msg?.openDirs)) {
+      this.openDirs = new Set(msg.openDirs.filter((d: unknown) => typeof d === 'string'));
+    }
+    void this.storage?.update('uconnect.ui.heights', this.uiH);
+    void this.storage?.update('uconnect.ui.openDirs', [...this.openDirs]);
+  }
+
+  private postUiState(): void {
+    if (!this.view) return;
+    try {
+      void this.view.webview.postMessage({ type: 'ui-state', h: this.uiH, openDirs: [...this.openDirs] });
+    } catch { /* view gone */ }
+  }
+
   private postSource(dirPath: string, payload: object): void {
     if (!this.view) return;
     try {
@@ -155,11 +196,12 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
-  .uc { padding: 10px 12px 20px; }
+  .uc { padding: 4px 10px 20px; }
 
-  .uc-section { margin-bottom: 14px; }
+  .uc-section { margin-bottom: 12px; }
   /* Section titles — plain text flush left, hairline rule after */
-  .uc-section-title { font-size: 11px; font-weight: 600; color: var(--vscode-foreground); padding: 4px 2px 6px; display: flex; align-items: center; gap: 6px; }
+  .uc-section-title { font-size: 11px; font-weight: 600; color: var(--vscode-foreground); padding: 2px 2px 5px; display: flex; align-items: center; gap: 6px; }
+  .uc-section:first-child .uc-section-title { padding-top: 0; }
   .uc-section-title::after { content: ''; flex: 1; height: 1px; background: var(--vscode-panel-border, rgba(128,128,128,.25)); }
   .uc-section-title .uc-title-text { cursor: default; }
 
@@ -174,23 +216,24 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-dot.ok { background: #4ec9b0; } .uc-dot.warn { background: #d7ba7d; } .uc-dot.err { background: #f48771; } .uc-dot.busy { background: #3794ff; animation: uc-pulse 1s infinite alternate; }
   @keyframes uc-pulse { from { opacity: .4; } to { opacity: 1; } }
 
-  /* Resizable section bodies + drag grips */
+  /* Resizable sections — thin divider line under each category title acts
+     as the drag handle (ns-resize cursor, highlights on hover/drag) */
   .uc-body { overflow-y: auto; }
-  .uc-grip { height: 8px; cursor: ns-resize; position: relative; margin: 1px -4px 0; border-radius: 3px; }
-  .uc-grip::after { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 40px; height: 3px; border-radius: 2px; background: var(--vscode-scrollbarSlider-background, rgba(128,128,128,.45)); opacity: 0; transition: opacity .15s; }
-  .uc-grip:hover::after, .uc-grip:active::after { opacity: 1; }
+  .uc-grip { height: 7px; cursor: ns-resize; position: relative; display: flex; align-items: center; }
+  .uc-grip::after { content: ''; height: 1px; width: 100%; background: var(--vscode-panel-border, rgba(128,128,128,.3)); opacity: .5; transition: opacity .12s, background .12s; }
+  .uc-grip:hover::after, .uc-grip.drag::after { opacity: 1; background: var(--vscode-focusBorder, #007fd4); }
 
   /* Source tree — hierarchy guide lines + left-side arrows */
   .uc-tree { font-size: 12px; }
   .uc-children { margin-left: 4px; padding-left: 2px; border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128,128,128,.28)); }
-  .uc-node { display: flex; align-items: center; gap: 3px; padding: 1.5px 2px 1.5px 0; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+  .uc-node { display: flex; align-items: center; gap: 2px; padding: 1.5px 0; border-radius: 4px; cursor: pointer; white-space: nowrap; }
   .uc-node:hover { background: var(--vscode-list-hoverBackground); }
   .uc-node .codicon { flex: none; }
   .uc-node.dir > .uc-node-label { font-weight: 500; }
   .uc-node .uc-node-label { overflow: hidden; text-overflow: ellipsis; }
   .uc-arrow-slot { width: 9px; flex: none; display: inline-flex; justify-content: center; }
-  .uc-arrow { width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid var(--vscode-foreground); opacity: .6; transition: transform .12s ease; }
-  .uc-node.dir.open .uc-arrow { transform: rotate(90deg); opacity: .9; }
+  .uc-arrow { width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid var(--vscode-foreground); opacity: .3; transition: transform .12s ease, opacity .12s ease; }
+  .uc-node.dir.open .uc-arrow { transform: rotate(90deg); opacity: .55; }
   .uc-loading { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 4px 6px; font-style: italic; }
   .uc-src-empty { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
   .uc-issue { display: flex; gap: 7px; align-items: flex-start; padding: 4px 6px; border-radius: 5px; font-size: 11.5px; line-height: 1.35; }
@@ -234,13 +277,13 @@ let state = null;
 const srcCache = new Map();   // dir path -> {entries, error, loading, open}
 let srcRoot = null;
 
-// Persisted UI state: section heights + expanded Source dirs — survives
-// the webview being destroyed when another sidebar view is focused.
-const uiState = (() => { try { return vscode.getState() || {}; } catch (_) { return {}; } })();
-const secH = Object.assign({ source: 0, tools: 0 }, uiState.h || {});
-const openDirs = new Set(Array.isArray(uiState.openDirs) ? uiState.openDirs : []);
+// Section heights + expanded Source dirs — persisted extension-host-side
+// (seeded via the 'ui-state' message; survives webview disposal when the
+// sidebar switches to another view).
+const secH = { source: 0, tools: 0 };
+const openDirs = new Set();
 function saveUi() {
-  try { vscode.setState({ h: secH, openDirs: [...openDirs] }); } catch (_) {}
+  try { vscode.postMessage({ type: 'ui-state', h: secH, openDirs: [...openDirs] }); } catch (_) {}
 }
 
 const icon = (name) => '<span class="codicon codicon-' + name + '"></span>';
@@ -383,16 +426,18 @@ function render() {
   srcRoot = snap && snap.project ? snap.project.projectDir + '/Source' : null;
   html += '<div class="uc-section"><div class="uc-section-title">' +
     '<span class="uc-title-text" title="' + esc(srcRoot || 'no project') + '">Source</span></div>' +
+    '<div class="uc-grip" data-for="source" title="Drag to resize"></div>' +
     '<div class="uc-body" id="uc-body-source">';
   if (!srcRoot) {
     html += '<div class="uc-src-empty">No project Source directory.</div>';
   } else {
     html += '<div class="uc-tree" id="uc-tree"></div>';
   }
-  html += '</div><div class="uc-grip" data-for="source" title="Drag to resize"></div></div>';
+  html += '</div></div>'; // .uc-body + .uc-section
 
   // ── Tools ───────────────────────────────────────────────────────
   html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Tools</span></div>' +
+    '<div class="uc-grip" data-for="tools" title="Drag to resize"></div>' +
     '<div class="uc-body" id="uc-body-tools">';
   html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
   html += '<button class="uc-btn primary" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
@@ -416,7 +461,7 @@ function render() {
   html += '<button class="uc-btn" data-action="open-logs">' + icon('output') + 'Logs</button>';
   html += '<button class="uc-btn" data-action="open-settings">' + icon('settings-gear') + 'Settings</button>';
   html += '</div></div>'; // last .uc-tools + .uc-body
-  html += '<div class="uc-grip" data-for="tools" title="Drag to resize"></div></div>'; // .uc-section
+  html += '</div>'; // .uc-section
 
   app.innerHTML = html;
   applySectionHeights();
@@ -551,6 +596,7 @@ document.addEventListener('mousedown', (ev) => {
   const body = document.getElementById('uc-body-' + key);
   if (!body) return;
   ev.preventDefault();
+  grip.classList.add('drag');
   const startY = ev.clientY;
   const startH = body.getBoundingClientRect().height;
   const move = (e) => {
@@ -558,6 +604,7 @@ document.addEventListener('mousedown', (ev) => {
     body.style.height = h + 'px';
   };
   const up = () => {
+    grip.classList.remove('drag');
     document.removeEventListener('mousemove', move);
     document.removeEventListener('mouseup', up);
     secH[key] = Math.round(body.getBoundingClientRect().height);
@@ -580,6 +627,19 @@ window.addEventListener('message', (ev) => {
     // Keep the node's current open state; root is always "open".
     if (m.dir === srcRoot) cache.open = true;
     srcCache.set(m.dir, cache);
+    renderSourceTree();
+  } else if (m.type === 'ui-state') {
+    if (m.h && typeof m.h === 'object') {
+      for (const k of ['source', 'tools']) {
+        const v = Number(m.h[k]);
+        if (Number.isFinite(v) && v > 0) secH[k] = v;
+      }
+    }
+    if (Array.isArray(m.openDirs)) {
+      openDirs.clear();
+      for (const d of m.openDirs) openDirs.add(d);
+    }
+    applySectionHeights();
     renderSourceTree();
   }
 });

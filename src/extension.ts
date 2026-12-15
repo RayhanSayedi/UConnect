@@ -106,7 +106,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Side-panel UI — webview dashboard (default) or native tree panel
   // (uconnect.panelStyle='tree', low-resource fallback). package.json `when`
   // clauses show only the view matching the setting.
-  const dashboard = new UConnectDashboardProvider(getState);
+  const dashboard = new UConnectDashboardProvider(getState, context.workspaceState);
   const panel = new UConnectPanelProvider(getState);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('uconnect.dashboard', dashboard),
