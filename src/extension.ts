@@ -147,6 +147,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         engine: snap.engine,
       });
     },
+    notifyClangdFilesChanged: (paths) => clangdManager.notifyFileChanges(paths),
     buildOutput: (text) => ubtRunner.channel.append(text),
     logLine: (text) => clangdManager.logLine(text),
     reportUhtErrors: (errors) => {

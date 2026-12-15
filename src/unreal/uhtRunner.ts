@@ -179,6 +179,12 @@ export interface UhtServiceDeps {
   idleMs: () => number;
   /** Restart clangd (called once idle after a successful UHT run). */
   restartClangd: () => Promise<void>;
+  /**
+   * Notify clangd that files changed on disk (workspace/didChangeWatchedFiles).
+   * Preferred over restartClangd: UClangd invalidates only TUs whose preamble
+   * includes the changed files. When absent, falls back to idle-gated restart.
+   */
+  notifyClangdFilesChanged?: (paths: string[]) => void;
   /** Raw UBT output sink -> "UConnect Build" channel. */
   buildOutput: (text: string) => void;
   /** Lifecycle line sink -> "UConnect clangd" channel. */
@@ -453,9 +459,7 @@ export class UhtService {
       if (result.success) {
         this.resetRetryState();
         this.deps.reportUhtErrors?.([]);
-        this.deps.logLine('UConnect: UHT finished — will restart clangd once you are idle.');
-        this.restartPending = true;
-        this.scheduleClangdRestart();
+        this.refreshClangdAfterUht(this.uhtStartedAt ?? Date.now());
       } else {
         this.deps.reportUhtErrors?.(parseUhtErrors(uhtOutput));
         this.noteUhtFailure(`UHT failed (exit ${result.exitCode})`);
@@ -533,6 +537,7 @@ export class UhtService {
       await this.deps.saveDirtyDocs?.();
       let uhtOutput = '';
       try {
+        const uhtStart = Date.now();
         const result = await runUnrealHeaderTool({
           engine: snap.engine,
           project: snap.project,
@@ -550,8 +555,7 @@ export class UhtService {
         this.lastRunDurationMs = result.durationMs;
         this.deps.reportUhtErrors?.(result.success ? [] : parseUhtErrors(uhtOutput));
         if (result.success) {
-          this.restartPending = true;
-          this.scheduleClangdRestart();
+          this.refreshClangdAfterUht(uhtStart);
         }
         this.reanalyzeAll();
         return { ran: result.success, detail: result.success ? `UHT ran for ${editor.name}` : `UHT failed (exit ${result.exitCode})` };
@@ -564,6 +568,29 @@ export class UhtService {
       ran: !!result?.success,
       detail: result ? `UHT ${result.success ? 'succeeded' : 'failed'} (${result.targets.join(', ')})` : 'UHT did not run',
     };
+  }
+
+  /**
+   * After a successful UHT run: tell clangd which .generated.h files changed
+   * so it reparses only affected TUs (didChangeWatchedFiles). Falls back to
+   * the idle-gated full restart when the host can't send file events.
+   */
+  private refreshClangdAfterUht(sinceMs: number): void {
+    const snap = this.deps.getSnapshot();
+    const notify = this.deps.notifyClangdFilesChanged;
+    if (snap?.project && notify) {
+      const changed = collectRegeneratedHeaders(snap.project.projectDir, sinceMs - 2000);
+      if (changed.length > 0) {
+        notify(changed);
+        this.deps.logLine(`UConnect: UHT finished — notified clangd of ${changed.length} regenerated header(s).`);
+      } else {
+        this.deps.logLine('UConnect: UHT finished — no generated headers changed.');
+      }
+      return;
+    }
+    this.deps.logLine('UConnect: UHT finished — will restart clangd once you are idle.');
+    this.restartPending = true;
+    this.scheduleClangdRestart();
   }
 
   /**
@@ -612,6 +639,40 @@ export class UhtService {
     if (this.restartTimer) clearTimeout(this.restartTimer);
     if (this.uhtRetryTimer) clearTimeout(this.uhtRetryTimer);
   }
+}
+
+/**
+ * Collect *.generated.h files under <projectDir>/Intermediate modified at or
+ * after sinceMs — i.e. the headers UHT just regenerated. Bounded walk; the
+ * project Intermediate tree is modest compared to the engine's.
+ */
+function collectRegeneratedHeaders(projectDir: string, sinceMs: number): string[] {
+  const root = path.join(projectDir, 'Intermediate');
+  const out: string[] = [];
+  const MAX_ENTRIES = 50_000;
+  let visited = 0;
+  const walk = (dir: string): void => {
+    if (visited >= MAX_ENTRIES || out.length >= 5000) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (++visited >= MAX_ENTRIES || out.length >= 5000) return;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(p);
+      } else if (e.isFile() && e.name.endsWith('.generated.h')) {
+        try {
+          if (fs.statSync(p).mtimeMs >= sinceMs) out.push(p);
+        } catch { /* ignore */ }
+      }
+    }
+  };
+  walk(root);
+  return out;
 }
 
 function readHeaderText(file: string): string | null {
