@@ -386,14 +386,7 @@
           "group": "navigation"
         }
       ]
-    },
-    "themes": [
-      {
-        "label": "UConnect Dark",
-        "uiTheme": "vs-dark",
-        "path": "./themes/uconnect-dark-color-theme.json"
-      }
-    ]
+    }
   },
   "scripts": {
     "compile": "node esbuild.js",
