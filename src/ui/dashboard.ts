@@ -22,14 +22,14 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
 
   // UI state persisted extension-host-side (webview getState/setState does
   // not survive the WebviewView being disposed on sidebar switches).
-  private uiH: { source?: number; tools?: number } = {};
+  private uiH: { status?: number; source?: number; tools?: number } = {};
   private openDirs = new Set<string>();
 
   constructor(
     private readonly getState: () => ViewState,
     private readonly storage?: vscode.Memento,
   ) {
-    const h = storage?.get<{ source?: number; tools?: number }>('uconnect.ui.heights');
+    const h = storage?.get<{ status?: number; source?: number; tools?: number }>('uconnect.ui.heights');
     if (h && typeof h === 'object') this.uiH = { ...h };
     const dirs = storage?.get<string[]>('uconnect.ui.openDirs');
     if (Array.isArray(dirs)) this.openDirs = new Set(dirs.filter((d) => typeof d === 'string'));
@@ -154,7 +154,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   private onUiState(msg: any): void {
     const h = msg?.h;
     if (h && typeof h === 'object') {
-      for (const k of ['source', 'tools'] as const) {
+      for (const k of ['status', 'source', 'tools'] as const) {
         const v = Number(h[k]);
         if (Number.isFinite(v) && v > 0) this.uiH[k] = Math.round(v);
         else delete this.uiH[k];
@@ -248,8 +248,6 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .uc-btn { display: flex; align-items: center; gap: 6px; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.14)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 5px; padding: 6px 9px; font-size: 11.5px; cursor: pointer; text-align: left; }
   .uc-btn:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.24)); }
-  .uc-btn.primary { font-weight: 600; }
-  .uc-btn.primary:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.24)); }
   .uc-btn.danger { color: #f48771; }
   .uc-btn:disabled { opacity: .45; cursor: default; }
   .uc-btn .codicon { flex: none; }
@@ -279,7 +277,7 @@ let srcRoot = null;
 // Section heights + expanded Source dirs — persisted extension-host-side
 // (seeded via the 'ui-state' message; survives webview disposal when the
 // sidebar switches to another view).
-const secH = { source: 0, tools: 0 };
+const secH = { status: 0, source: 0, tools: 0 };
 const openDirs = new Set();
 function saveUi() {
   try { vscode.postMessage({ type: 'ui-state', h: secH, openDirs: [...openDirs] }); } catch (_) {}
@@ -315,7 +313,8 @@ function render() {
   let html = '';
 
   // ── Status ──────────────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Status</span></div>';
+  html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Status</span></div>' +
+    '<div class="uc-body" id="uc-body-status">';
 
   html += '<div class="uc-rows">';
 
@@ -419,7 +418,7 @@ function render() {
     if (issues.length > 8) html += '<div class="uc-src-empty">… ' + (issues.length - 8) + ' more issues</div>';
     html += '</div>';
   }
-  html += '</div>'; // .uc-section (Status)
+  html += '</div><div class="uc-grip" data-for="status" title="Drag to resize"></div></div>'; // .uc-body + .uc-section
 
   // ── Source ──────────────────────────────────────────────────────
   srcRoot = snap && snap.project ? snap.project.projectDir + '/Source' : null;
@@ -437,7 +436,7 @@ function render() {
   html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Tools</span></div>' +
     '<div class="uc-body" id="uc-body-tools">';
   html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
-  html += '<button class="uc-btn primary" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
+  html += '<button class="uc-btn" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
   html += '<button class="uc-btn" data-action="build-editor">' + icon('tools') + 'Build Editor</button>';
   html += '<button class="uc-btn" data-action="build-game">' + icon('package') + 'Build Game</button>';
   html += '<button class="uc-btn" data-action="launch-editor">' + icon('run') + 'Launch Editor</button>';
@@ -467,7 +466,7 @@ function render() {
 
 // Restore persisted pixel heights on the resizable section bodies.
 function applySectionHeights() {
-  for (const key of ['source', 'tools']) {
+  for (const key of ['status', 'source', 'tools']) {
     const body = document.getElementById('uc-body-' + key);
     if (body && secH[key] > 0) body.style.height = secH[key] + 'px';
   }
@@ -631,7 +630,7 @@ window.addEventListener('message', (ev) => {
     renderSourceTree();
   } else if (m.type === 'ui-state') {
     if (m.h && typeof m.h === 'object') {
-      for (const k of ['source', 'tools']) {
+      for (const k of ['status', 'source', 'tools']) {
         const v = Number(m.h[k]);
         if (Number.isFinite(v) && v > 0) secH[k] = v;
       }
