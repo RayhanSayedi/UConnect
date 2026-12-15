@@ -218,7 +218,13 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
 
   /* Resizable sections — thin divider line under each category title acts
      as the drag handle (ns-resize cursor, highlights on hover/drag) */
-  .uc-body { overflow-y: auto; }
+  .uc-body { overflow-y: auto; scrollbar-width: thin; scrollbar-color: transparent transparent; transition: scrollbar-color .2s ease; }
+  .uc-body:hover { scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(128,128,128,.4)) transparent; }
+  .uc-body::-webkit-scrollbar { width: 8px; }
+  .uc-body::-webkit-scrollbar-track { background: transparent; }
+  .uc-body::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; transition: background .2s ease; }
+  .uc-body:hover::-webkit-scrollbar-thumb { background: var(--vscode-scrollbarSlider-background, rgba(128,128,128,.4)); }
+  .uc-body::-webkit-scrollbar-thumb:hover { background: var(--vscode-scrollbarSlider-hoverBackground, rgba(128,128,128,.65)); }
   .uc-grip { height: 6px; cursor: ns-resize; position: relative; display: flex; align-items: center; margin-top: -2px; }
   .uc-grip::after { content: ''; height: 1px; width: 100%; background: var(--vscode-panel-border, rgba(128,128,128,.3)); opacity: .5; transition: opacity .12s, background .12s; }
   .uc-grip:hover::after, .uc-grip.drag::after { opacity: 1; background: var(--vscode-focusBorder, #007fd4); }
