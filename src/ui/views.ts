@@ -13,7 +13,7 @@ export interface ViewState {
   snapshot: EnvSnapshot | null;
   clangdState: 'stopped' | 'starting' | 'running' | 'error';
   clangdError: string | null;
-  /** Capabilities advertised by UClangd via uclangd/serverInfo (Full profile). */
+  /** Capabilities advertised by UClangd via uclangd/serverInfo （clangd capabilities）. */
   uclangdInfo?: UclangdServerInfo | null;
   isBuilding: boolean;
   lastBuildResult: string | null;

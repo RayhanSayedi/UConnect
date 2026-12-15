@@ -196,23 +196,10 @@
     {
       "title": "UConnect",
       "properties": {
-"uconnect.profile": {
-          "type": "string",
-          "enum": [
-            "full",
-            "basic"
-          ],
-          "enumDescriptions": [
-            "Full UConnect — UClangd-powered UE intelligence, setup wizard, and the evolving dashboard UI.",
-            "UConnect Basic — frozen legacy experience that works with any stock clangd (system or downloaded)."
-          ],
-          "default": "full",
-          "description": "UConnect profile. 'full' is the main build with UClangd integration; 'basic' is the stable stock-clangd experience. Applies on window reload."
-        },
       "uconnect.uclangdPath": {
           "type": "string",
           "default": "",
-          "description": "Explicit path to a UClangd executable (Full profile). Empty means auto-detect (~/.local/share/uclangd, PATH)."
+          "description": "Explicit path to a UClangd executable. Empty means auto-detect (~/.local/share/uclangd, PATH)."
         },
       "uconnect.showBuildOptionsButton": {
           "type": "boolean",
@@ -332,12 +319,7 @@
           ],
           "default": "info",
           "description": "UConnect log verbosity."
-        }
-      }
-    },
-    {
-      "title": "UConnect Basic",
-      "properties": {
+        },
 "uconnect.panelStyle": {
           "type": "string",
           "enum": [

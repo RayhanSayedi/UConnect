@@ -93,7 +93,7 @@ function resolveExplicitPath(explicit: string, info: PlatformInfo): string | nul
 }
 
 /**
- * Full-profile clangd selection, in precedence order:
+ * UClangd-first clangd selection, in precedence order:
  *   1. uconnect.uclangdPath   (explicit UClangd)
  *   2. uconnect.clangdPath    (explicit stock/custom — respected verbatim)
  *   3. UClangd auto-detect     (~/.local/share/uclangd, ~/.local/bin, PATH 'uclangd')
@@ -153,7 +153,7 @@ export async function detectClangdFull(
   return null;
 }
 
-/** Convenience wrapper matching detectClangd's call shape for Full profile. */
+/** Convenience wrapper matching detectClangd's call shape. */
 export async function detectClangdForProfile(
   config: { uclangdPath: string; clangdPath: string; clangdManaged: boolean },
   managedPath: string | null,

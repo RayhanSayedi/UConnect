@@ -21,7 +21,7 @@ export interface ClangdConfigOptions {
 export function renderClangdConfig(opts: ClangdConfigOptions): string {
   const lines = [
     `${MANAGED_MARKER} — regenerated automatically; safe to delete.`,
-    '# UE-aware clangd configuration (UConnect Full profile).',
+    '# UE-aware clangd configuration (UConnect).',
     'CompileFlags:',
     '  Add: []',
     '  Remove: []',

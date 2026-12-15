@@ -8,7 +8,6 @@ import { findUprojectFiles, parseUproject, projectNameFromUproject, isUprojectFi
 import { discoverEngines, defaultEngineSearchRoots, isEngineRoot, resolveUbtLauncher, resolveBundledCompiler, resolveProjectGenerator } from '../unreal/engine';
 import { getEngineAdapter } from '../unreal/adapter';
 import { discoverBuildTargets } from '../unreal/targets';
-import { detectClangd } from '../clangd/discovery';
 import { detectClangdForProfile } from '../uclangd/discovery';
 import { ensureClangdConfig } from '../uclangd/clangdConfig';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
@@ -270,21 +269,16 @@ export async function buildEnvSnapshot(
     if (rspDir && compDb && !compDb.managed) {
       // fine — response files are supported by clangd via arguments
     }
-    // Full profile: managed .clangd at the project root (ancestor of Source/)
-    // carries UE-aware clangd settings. Content-compared — no churn on refresh.
-    if (config.profile === 'full') {
-      ensureClangdConfig(project.projectDir, { backgroundIndex: config.clangdBackgroundIndex });
-    }
+    // Managed .clangd at the project root (ancestor of Source/) carries
+    // UE-aware clangd settings. Content-compared — no churn on refresh.
+    ensureClangdConfig(project.projectDir, { backgroundIndex: config.clangdBackgroundIndex });
   }
 
-  // clangd — Full profile prefers UClangd (explicit path → auto-detect →
-  // managed → system); Basic profile keeps the stock chain unchanged.
+  // clangd — prefers UClangd (explicit path → auto-detect → managed → system).
   let clangd = null;
   try {
     const managedPath = path.join(context.globalStorageUri.fsPath, 'clangd');
-    clangd = config.profile === 'full'
-      ? await detectClangdForProfile(config, managedPath, workspace.platform)
-      : await detectClangd(config.clangdPath, config.clangdManaged ? managedPath : null, workspace.platform);
+    clangd = await detectClangdForProfile(config, managedPath, workspace.platform);
   } catch (e) {
     log.warn('clangd detection failed', e);
   }

@@ -14,10 +14,6 @@ import { UbtRunner } from './build/ubt';
 import { UConnectTreeProvider, ViewState } from './ui/views';
 import { UConnectDashboardProvider } from './ui/dashboard';
 import { UConnectStatusBar } from './ui/statusbar';
-import { UConnectTreeProvider as BasicTreeProvider } from './basic/ui/views';
-import { UConnectDashboardProvider as BasicDashboardProvider } from './basic/ui/dashboard';
-import { UConnectStatusBar as BasicStatusBar } from './basic/ui/statusbar';
-import { resolveProfile } from './profile';
 import { SetupWizard } from './ui/setup/wizard';
 import { registerCommands } from './ui/commands';
 import { UConnectCodeActionProvider } from './ui/codeActions';
@@ -86,10 +82,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const indexMonitor = new IndexMonitor();
   const ubtRunner = new UbtRunner();
   const buildDiagnostics = new BuildDiagnostics();
-  // Profile split: 'basic' uses the frozen legacy UI module (src/basic/ui),
-  // 'full' (default) uses src/ui — which is free to evolve (UClangd etc.).
-  const isBasic = resolveProfile() === 'basic';
-  const statusBar = isBasic ? new BasicStatusBar() : new UConnectStatusBar();
+  const statusBar = new UConnectStatusBar();
   const managedIndexerDir = path.join(context.globalStorageUri.fsPath, 'clangd-indexer');
 
   let snapshot: EnvSnapshot | null = null;
@@ -127,9 +120,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Both panel implementations are registered; package.json `when` clauses on
   // the contributed views show only the one matching uconnect.panelStyle.
-  // The provider class itself is chosen by uconnect.profile (basic vs full).
-  const treeProvider = isBasic ? new BasicTreeProvider(getState) : new UConnectTreeProvider(getState);
-  const dashboard = isBasic ? new BasicDashboardProvider(getState) : new UConnectDashboardProvider(getState);
+  const treeProvider = new UConnectTreeProvider(getState);
+  const dashboard = new UConnectDashboardProvider(getState);
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('uconnect.panel', treeProvider),
     vscode.window.registerWebviewViewProvider('uconnect.dashboard', dashboard),
@@ -412,13 +404,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })(),
     onConfigChanged((e) => {
       logger.setLevel(getConfig().logLevel);
-      if (e.affectsConfiguration('uconnect.profile')) {
-        void vscode.window.showInformationMessage(
-          'UConnect: profile changed — reload the window to apply.',
-          'Reload',
-        ).then((c) => { if (c === 'Reload') void vscode.commands.executeCommand('workbench.action.reloadWindow'); });
-        return;
-      }
       if (e.affectsConfiguration('uconnect.specifierValidation')) specifierDiags.refresh();
       void refresh().then(async () => {
         // Restart clangd only when a clangd-affecting setting changed.
@@ -677,9 +662,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   indexMonitor.start();
 
-  // First-run setup wizard (Full profile only): picks the clangd backend —
-  // UClangd source build (default), custom path, or stock clangd → Basic.
-  const setupWizard = isBasic ? null : new SetupWizard({
+  // First-run setup wizard: picks the clangd backend — UClangd source
+  // build (default), custom path, managed download, or stock clangd.
+  const setupWizard = new SetupWizard({
     context,
     getState,
     refresh,
@@ -696,11 +681,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   context.subscriptions.push(
     vscode.commands.registerCommand('uconnect.openSetup', () => {
-      if (isBasic) {
-        void vscode.window.showInformationMessage('UConnect Setup is a Full-profile feature.');
-        return;
-      }
-      setupWizard?.show();
+      setupWizard.show();
     }),
   );
 
@@ -735,8 +716,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       } else {
         logger.info('clangd auto-start skipped', { clangd: !!snap?.clangd, compDb: !!snap?.compDb });
       }
-      // First run on Full profile: offer the setup wizard (UClangd etc.).
-      if (!isBasic && setupWizard && !SetupWizard.isDone(context)) {
+      // First run: offer the setup wizard (UClangd etc.).
+      if (!SetupWizard.isDone(context)) {
         setupWizard.show();
       }
     } catch (e) {

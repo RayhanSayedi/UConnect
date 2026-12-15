@@ -30,9 +30,9 @@ interface WizardState {
 }
 
 /**
- * First-run setup wizard (Full profile): requirements checklist + clangd
- * backend choice. Server-rendered HTML like the dashboard; the webview only
- * posts action ids and appends build-progress lines.
+ * First-run setup wizard: requirements checklist + clangd backend choice.
+ * Server-rendered HTML like the dashboard; the webview only posts action
+ * ids and appends build-progress lines.
  */
 export class SetupWizard {
   private panel: vscode.WebviewPanel | null = null;
@@ -106,15 +106,8 @@ export class SetupWizard {
         this.postHtml();
         return;
       }
-      case 'use-basic': {
-        await vscode.workspace.getConfiguration('uconnect').update('profile', 'basic', vscode.ConfigurationTarget.Global);
-        const c = await vscode.window.showInformationMessage(
-          'UConnect: switched to Basic profile (stock clangd). Reload to apply.', 'Reload');
-        if (c === 'Reload') void vscode.commands.executeCommand('workbench.action.reloadWindow');
-        return;
-      }
       case 'use-stock-anyway': {
-        this.state.notice = 'Full profile will use the detected stock clangd. UClangd features stay off until a UClangd binary is configured.';
+        this.state.notice = 'Stock clangd will be used. UClangd features stay off until a UClangd binary is configured.';
         await this.markDone();
         this.postHtml();
         return;
@@ -258,14 +251,11 @@ export class SetupWizard {
       <button class="uc-btn" data-action="pick-uclangd-path">Choose…</button>
     </div>`);
 
-    // Card 3 — official clangd → Basic
+    // Card 3 — official clangd (stock, no UClangd features)
     cards.push(`<div class="uc-card">
       <div class="uc-card-head"><strong>Official clangd</strong></div>
-      <div class="uc-card-desc">System or downloaded stock clangd. UConnect <strong>Basic</strong> is the profile built for this — frozen, stable, zero UClangd dependency.</div>
-      <div class="uc-card-btns">
-        <button class="uc-btn" data-action="use-basic">Switch to UConnect Basic</button>
-        <button class="uc-btn" data-action="use-stock-anyway">Use stock clangd in Full anyway</button>
-      </div>
+      <div class="uc-card-desc">System or downloaded stock clangd. Works with all UConnect features except the UE-semantic UClangd enhancements.</div>
+      <button class="uc-btn" data-action="use-stock-anyway">Use stock clangd</button>
     </div>`);
 
     // Card 4 — download managed clangd
