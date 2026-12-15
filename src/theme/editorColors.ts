@@ -71,7 +71,7 @@ function detectAppliedScheme(
   tokenRules: unknown[],
   semRules: Record<string, unknown>,
   extensionPath: string,
-): AppliedColors | null {
+): AppliedColors | undefined {
   const curTok = new Set(tokenRules.map(canon));
   const curSem = new Map(Object.entries(semRules).map(([k, v]) => [k, canon(v)]));
   for (const [, file] of allSchemeFiles(extensionPath)) {
@@ -83,7 +83,7 @@ function detectAppliedScheme(
       return { tokenRules: rules, semRules: sem };
     }
   }
-  return null;
+  return undefined;
 }
 
 function stripApplied(
