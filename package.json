@@ -18,6 +18,24 @@
   ],
   "main": "./dist/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "uconnect",
+          "title": "UConnect",
+          "icon": "media/uconnect.svg"
+        }
+      ]
+    },
+    "views": {
+      "uconnect": [
+        {
+          "id": "uconnect.dashboard",
+          "name": "UConnect",
+          "type": "webview"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "uconnect.refreshEnvironment",

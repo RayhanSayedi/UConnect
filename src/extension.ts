@@ -11,6 +11,7 @@ import { BuildDiagnostics } from './build/diagnostics';
 import { BuildHistoryEntry } from './ui/commands';
 import { UbtRunner } from './build/ubt';
 import { UConnectStatusBar } from './ui/statusbar';
+import { UConnectDashboardProvider } from './ui/dashboard';
 import { ViewState } from './ui/state';
 import { SetupWizard } from './ui/setup/wizard';
 import { registerCommands } from './ui/commands';
@@ -101,10 +102,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     generatedHeaders: uhtService.status(),
   });
 
-  // No sidebar views yet — Phase F rebuilds the panel around UClangd +
-  // indexer state. Until then the status bar is the only UI surface.
+  // Side-panel dashboard — the single UI surface (Status / Source / Tools).
+  const dashboard = new UConnectDashboardProvider(getState);
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('uconnect.dashboard', dashboard),
+  );
   const refreshAll = () => {
     statusBar.update(getState());
+    dashboard.push(getState());
   };
 
   // UHT staleness service: watches project Source headers for reflection-thunk

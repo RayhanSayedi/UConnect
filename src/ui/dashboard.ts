@@ -1,0 +1,543 @@
+import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
+import { ViewState } from './state';
+import { createLogger } from '../core/logger';
+
+const log = createLogger('dashboard');
+
+const MAX_DIR_ENTRIES = 500;
+const SOURCE_IGNORE = new Set(['.git', '.vs', 'Binaries', 'Intermediate', '.idea']);
+
+interface SourceEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file';
+}
+
+/**
+ * UConnect side-panel dashboard — the single UI surface. Three sections:
+ *   Status — at-a-glance health tiles (UClangd, compdb, indexes, UHT, build)
+ *   Source — file explorer rooted at <project>/Source (lazy-loaded)
+ *   Tools  — build/index/UHT/setup actions
+ *
+ * The webview renders client-side from a JSON ViewState pushed by the
+ * extension; the only server round-trips are Source directory listings and
+ * action messages.
+ */
+export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
+  private view: vscode.WebviewView | null = null;
+  private pendingState: ViewState | null = null;
+
+  constructor(private readonly getState: () => ViewState) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    view.webview.options = { enableScripts: true };
+    view.webview.html = this.html();
+    view.webview.onDidReceiveMessage((msg) => void this.onMessage(msg));
+    view.onDidDispose(() => { this.view = null; });
+    if (this.pendingState) this.push(this.pendingState);
+  }
+
+  /** Push fresh state to the webview (called on every UI refresh). */
+  push(state: ViewState): void {
+    this.pendingState = state;
+    if (!this.view) return;
+    try {
+      void this.view.webview.postMessage({ type: 'state', state: serializeState(state) });
+    } catch (e) {
+      log.warn('dashboard state post failed', e);
+    }
+  }
+
+  private async onMessage(msg: any): Promise<void> {
+    try {
+      if (msg?.type === 'ready') {
+        this.push(this.getState());
+        return;
+      }
+      if (msg?.type === 'action') {
+        const id = String(msg.id ?? '');
+        if (id === 'fix-issue') {
+          const cmd = String(msg.cmd ?? '');
+          if (cmd) await vscode.commands.executeCommand(cmd);
+          return;
+        }
+        await this.runAction(id);
+        return;
+      }
+      if (msg?.type === 'source:list') {
+        await this.listSourceDir(String(msg.path ?? ''));
+        return;
+      }
+      if (msg?.type === 'source:open') {
+        const p = String(msg.path ?? '');
+        if (p) {
+          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(p));
+          await vscode.window.showTextDocument(doc, { preview: true });
+        }
+        return;
+      }
+    } catch (e) {
+      log.error('dashboard message failed', e);
+    }
+  }
+
+  private async runAction(id: string): Promise<void> {
+    switch (id) {
+      case 'refresh':
+        await vscode.commands.executeCommand('uconnect.refreshEnvironment');
+        return;
+      case 'build-editor':
+        await vscode.commands.executeCommand('uconnect.buildEditor');
+        return;
+      case 'build-game':
+        await vscode.commands.executeCommand('uconnect.buildGame');
+        return;
+      case 'build-launch':
+        await vscode.commands.executeCommand('uconnect.buildAndLaunchEditor');
+        return;
+      case 'launch-editor':
+        await vscode.commands.executeCommand('uconnect.launchEditor');
+        return;
+      case 'regen-uht':
+        await vscode.commands.executeCommand('uconnect.regenerateGeneratedHeaders');
+        return;
+      case 'engine-index-build':
+        await vscode.commands.executeCommand('uconnect.buildEngineIndex');
+        return;
+      case 'engine-index-pause':
+        await vscode.commands.executeCommand('uconnect.pauseEngineIndex');
+        return;
+      case 'engine-index-resume':
+        await vscode.commands.executeCommand('uconnect.resumeEngineIndex');
+        return;
+      case 'engine-index-stop':
+        await vscode.commands.executeCommand('uconnect.stopEngineIndex');
+        return;
+      case 'rebuild-game-index':
+        await vscode.commands.executeCommand('uconnect.rebuildGameIndex');
+        return;
+      case 'open-setup':
+        await vscode.commands.executeCommand('uconnect.openSetup');
+        return;
+      case 'open-logs':
+        await vscode.commands.executeCommand('uconnect.openLogs');
+        return;
+      case 'open-settings':
+        await vscode.commands.executeCommand('uconnect.openExtensionSettings');
+        return;
+    }
+    log.warn(`unknown dashboard action: ${id}`);
+  }
+
+  private async listSourceDir(dirPath: string): Promise<void> {
+    const snap = this.getState().snapshot;
+    const projectDir = snap?.project?.projectDir ?? null;
+    if (!projectDir) {
+      this.postSource(dirPath, { error: 'No Unreal project resolved.' });
+      return;
+    }
+    const sourceRoot = path.join(projectDir, 'Source');
+    const resolved = path.resolve(dirPath || sourceRoot);
+    // Containment: only ever list inside <project>/Source.
+    if (resolved !== sourceRoot && !resolved.startsWith(sourceRoot + path.sep)) {
+      this.postSource(dirPath, { error: 'Outside project Source tree.' });
+      return;
+    }
+    let entries: SourceEntry[] = [];
+    let error: string | null = null;
+    try {
+      const dirents = fs.readdirSync(resolved, { withFileTypes: true });
+      const filtered = dirents.filter((d) => !SOURCE_IGNORE.has(d.name) && !d.name.startsWith('.'));
+      filtered.sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      const truncated = filtered.length > MAX_DIR_ENTRIES;
+      entries = filtered.slice(0, MAX_DIR_ENTRIES).map((d) => ({
+        name: d.name,
+        path: path.join(resolved, d.name),
+        kind: d.isDirectory() ? 'dir' : 'file',
+      }));
+      if (truncated) {
+        entries.push({ name: `… ${filtered.length - MAX_DIR_ENTRIES} more (not shown)`, path: '', kind: 'file' });
+      }
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+    this.postSource(dirPath, { entries, error, root: sourceRoot });
+  }
+
+  private postSource(dirPath: string, payload: object): void {
+    if (!this.view) return;
+    try {
+      void this.view.webview.postMessage({ type: 'source', dir: dirPath, ...payload });
+    } catch { /* view gone */ }
+  }
+
+  // ------------------------------------------------------------------
+  // HTML shell — all dynamic rendering happens client-side.
+  // ------------------------------------------------------------------
+
+  private html(): string {
+    const nonce = getNonce();
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+  .uc { padding: 10px 12px 20px; }
+
+  .uc-section { margin-bottom: 14px; }
+  .uc-section-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .8px; color: var(--vscode-sideBarTitle-foreground, var(--vscode-descriptionForeground)); padding: 4px 2px 6px; display: flex; align-items: center; gap: 6px; }
+  .uc-section-title::after { content: ''; flex: 1; height: 1px; background: var(--vscode-panel-border, rgba(128,128,128,.25)); }
+
+  /* Status tiles */
+  .uc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .uc-tile { background: var(--vscode-editorWidget-background, rgba(128,128,128,.08)); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.22)); border-radius: 6px; padding: 7px 9px; min-width: 0; }
+  .uc-tile-head { display: flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; color: var(--vscode-descriptionForeground); margin-bottom: 3px; }
+  .uc-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #888; }
+  .uc-dot.ok { background: #4ec9b0; } .uc-dot.warn { background: #d7ba7d; } .uc-dot.err { background: #f48771; } .uc-dot.busy { background: #3794ff; animation: uc-pulse 1s infinite alternate; }
+  @keyframes uc-pulse { from { opacity: .4; } to { opacity: 1; } }
+  .uc-tile-val { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .uc-tile-sub { font-size: 10.5px; color: var(--vscode-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .uc-tile.wide { grid-column: 1 / -1; }
+
+  /* Project header */
+  .uc-proj { display: flex; align-items: baseline; gap: 8px; padding: 2px 2px 8px; }
+  .uc-proj-name { font-size: 15px; font-weight: 700; }
+  .uc-proj-engine { font-size: 11px; color: var(--vscode-descriptionForeground); }
+  .uc-proj-missing { font-size: 12px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
+
+  /* Issues */
+  .uc-issue { display: flex; gap: 7px; align-items: flex-start; padding: 4px 6px; border-radius: 5px; font-size: 11.5px; line-height: 1.35; cursor: default; }
+  .uc-issue:hover { background: var(--vscode-list-hoverBackground); }
+  .uc-issue .codicon { flex: none; margin-top: 1px; }
+  .uc-issue.err .codicon { color: #f48771; } .uc-issue.warn .codicon { color: #d7ba7d; }
+  .uc-issue .uc-issue-msg { flex: 1; word-break: break-word; }
+  .uc-issue .uc-issue-fix { color: var(--vscode-textLink-foreground); cursor: pointer; flex: none; }
+  .uc-issue .uc-issue-fix:hover { text-decoration: underline; }
+
+  /* Source tree */
+  .uc-src-root { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 0 2px 6px; word-break: break-all; }
+  .uc-tree { font-size: 12px; }
+  .uc-node { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+  .uc-node:hover { background: var(--vscode-list-hoverBackground); }
+  .uc-node .codicon { flex: none; }
+  .uc-node.dir > .uc-node-label { font-weight: 500; }
+  .uc-node .uc-node-label { overflow: hidden; text-overflow: ellipsis; }
+  .uc-node.file .uc-node-label { color: var(--vscode-foreground); }
+  .uc-children { margin-left: 14px; border-left: 1px solid var(--vscode-panel-border, rgba(128,128,128,.18)); padding-left: 4px; }
+  .uc-loading { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 4px 6px; font-style: italic; }
+  .uc-src-empty { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
+
+  /* Tools */
+  .uc-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .uc-btn { display: flex; align-items: center; gap: 6px; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.14)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 5px; padding: 6px 9px; font-size: 11.5px; cursor: pointer; text-align: left; }
+  .uc-btn:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.24)); }
+  .uc-btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); font-weight: 600; }
+  .uc-btn.primary:hover { background: var(--vscode-button-hoverBackground); }
+  .uc-btn.danger { color: #f48771; }
+  .uc-btn:disabled { opacity: .45; cursor: default; }
+  .uc-btn .codicon { flex: none; }
+  .uc-tool-group { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--vscode-descriptionForeground); margin: 8px 0 4px; }
+</style>
+</head>
+<body>
+<div class="uc" id="uc-app">
+  <div class="uc-proj-missing">Loading…</div>
+</div>
+<script nonce="${nonce}">
+${CLIENT_JS}
+</script>
+</body>
+</html>`;
+  }
+}
+
+// Client-side renderer — runs inside the webview. Kept as a plain string so
+// the surrounding HTML template stays readable; uses only DOM APIs.
+const CLIENT_JS = String.raw`
+const vscode = acquireVsCodeApi();
+const app = document.getElementById('uc-app');
+let state = null;
+const srcCache = new Map();   // dir path -> {entries, error, loading}
+let srcRoot = null;
+
+const icon = (name) => '<span class="codicon codicon-' + name + '"></span>';
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function dot(status) { return '<span class="uc-dot ' + status + '"></span>'; }
+
+function tile(title, status, value, sub, wide) {
+  return '<div class="uc-tile' + (wide ? ' wide' : '') + '">' +
+    '<div class="uc-tile-head">' + dot(status) + esc(title) + '</div>' +
+    '<div class="uc-tile-val">' + value + '</div>' +
+    (sub ? '<div class="uc-tile-sub">' + esc(sub) + '</div>' : '') +
+  '</div>';
+}
+
+function render() {
+  if (!state) return;
+  const s = state;
+  const snap = s.snapshot;
+  let html = '';
+
+  // ── Project header ──────────────────────────────────────────────
+  html += '<div class="uc-section"><div class="uc-section-title">' + icon('folder') + 'Project</div>';
+  if (snap && snap.project) {
+    html += '<div class="uc-proj"><span class="uc-proj-name">' + esc(snap.project.name) + '</span>' +
+      '<span class="uc-proj-engine">UE ' + esc(snap.engine ? snap.engine.version : '?') + '</span></div>';
+  } else {
+    html += '<div class="uc-proj-missing">No Unreal project detected — open a .uproject folder.</div>';
+  }
+  html += '</div>';
+
+  // ── Status ──────────────────────────────────────────────────────
+  html += '<div class="uc-section"><div class="uc-section-title">' + icon('pulse') + 'Status</div><div class="uc-tiles">';
+
+  // UClangd tile
+  const cd = snap && snap.clangd;
+  let cdStatus = 'err', cdVal = 'Not found', cdSub = 'run Setup';
+  if (cd) {
+    const isUc = cd.kind === 'uclangd';
+    cdStatus = s.clangdState === 'running' ? 'ok' : s.clangdState === 'error' ? 'err' : 'busy';
+    cdVal = isUc ? 'UClangd ' + esc(cd.version) : 'clangd ' + esc(cd.version);
+    const feats = s.uclangdInfo && s.uclangdInfo.features ? s.uclangdInfo.features.length : 0;
+    cdSub = s.clangdState + (isUc ? ' · ' + feats + ' UE features' : ' · not a UClangd build');
+  }
+  html += tile('UClangd', cdStatus, cdVal, cdSub);
+
+  // Compile DB tile
+  const cdb = snap && snap.compDb;
+  html += tile('Compile DB', cdb ? 'ok' : 'warn',
+    cdb ? cdb.entryCount + ' TUs' : 'Missing',
+    cdb ? cdb.source : 'generate via UBT');
+
+  // Game index tile
+  const idx = s.index;
+  html += tile('Game Index', idx && idx.indexing ? 'busy' : (idx && idx.fileCount > 0 ? 'ok' : 'warn'),
+    idx ? (idx.indexing ? 'Indexing…' : idx.fileCount + ' shards') : '—',
+    idx && idx.indexing ? 'background indexing' : 'clangd .idx shards');
+
+  // Engine static index tile
+  const ei = snap && snap.engineIndex;
+  const eiSize = ei && ei.sizeBytes > 0 ? ' (' + Math.round(ei.sizeBytes / 1048576) + ' MB)' : '';
+  html += tile('Engine Index', ei && ei.state === 'ready' ? 'ok' : ei && ei.state === 'stale' ? 'warn' : 'warn',
+    ei ? ei.state + eiSize : 'Not built',
+    'clangd-indexer static index');
+
+  // Engine index build progress (wide, only while building)
+  const eib = s.engineIndexBuilding;
+  if (eib) {
+    const pct = eib.total > 0 ? Math.round(100 * eib.done / eib.total) + '%' : '';
+    html += tile('Engine Index Build', eib.paused ? 'warn' : 'busy',
+      (eib.paused ? 'Paused — ' : '') + eib.done + (eib.total ? '/' + eib.total : '') + ' headers ' + pct,
+      'detached build · survives restarts', true);
+  }
+
+  // UHT / generated headers tile
+  const gh = s.generatedHeaders;
+  html += tile('Generated Headers', gh && gh.staleCount > 0 ? 'warn' : 'ok',
+    gh ? (gh.uhtRunning ? 'UHT running…' : gh.staleCount + ' stale / ' + gh.trackedCount + ' tracked') : '—',
+    gh && gh.lastRunOk === false ? 'last UHT run failed' : 'UnrealHeaderTool');
+
+  // Build tile
+  html += tile('Build', s.isBuilding ? 'busy' : 'ok',
+    s.isBuilding ? 'Building…' : (s.lastBuildResult || 'Idle'),
+    'UnrealBuildTool');
+
+  html += '</div>';
+
+  // Issues
+  const issues = snap && snap.issues ? snap.issues : [];
+  if (issues.length) {
+    html += '<div style="margin-top:8px">';
+    for (const is of issues.slice(0, 8)) {
+      const sev = is.severity === 'error' ? 'err' : 'warn';
+      const fix = is.actionCommand ? '<span class="uc-issue-fix" data-action="fix-issue" data-cmd="' + esc(is.actionCommand) + '">Fix →</span>' : '';
+      html += '<div class="uc-issue ' + sev + '">' + icon(sev === 'err' ? 'error' : 'warning') +
+        '<span class="uc-issue-msg">' + esc(is.message) + '</span>' + fix + '</div>';
+    }
+    if (issues.length > 8) html += '<div class="uc-src-empty">… ' + (issues.length - 8) + ' more issues</div>';
+    html += '</div>';
+  }
+  html += '</div>';
+
+  // ── Source ──────────────────────────────────────────────────────
+  html += '<div class="uc-section"><div class="uc-section-title">' + icon('files') + 'Source</div>';
+  srcRoot = snap && snap.project ? snap.project.projectDir + '/Source' : null;
+  if (!srcRoot) {
+    html += '<div class="uc-src-empty">No project Source directory.</div>';
+  } else {
+    html += '<div class="uc-src-root">' + esc(srcRoot) + '</div><div class="uc-tree" id="uc-tree"></div>';
+  }
+  html += '</div>';
+
+  // ── Tools ───────────────────────────────────────────────────────
+  html += '<div class="uc-section"><div class="uc-section-title">' + icon('tools') + 'Tools</div>';
+  html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
+  html += '<button class="uc-btn primary" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
+  html += '<button class="uc-btn" data-action="build-editor">' + icon('tools') + 'Build Editor</button>';
+  html += '<button class="uc-btn" data-action="build-game">' + icon('package') + 'Build Game</button>';
+  html += '<button class="uc-btn" data-action="launch-editor">' + icon('run') + 'Launch Editor</button>';
+  html += '</div>';
+  html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
+  if (eib) {
+    html += '<button class="uc-btn" data-action="engine-index-pause">' + icon('debug-pause') + (eib.paused ? 'Resume' : 'Pause') + '</button>';
+    html += '<button class="uc-btn danger" data-action="engine-index-stop">' + icon('debug-stop') + 'Stop</button>';
+  } else {
+    html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + 'Build Engine Index</button>';
+  }
+  html += '<button class="uc-btn" data-action="rebuild-game-index">' + icon('refresh') + 'Rebuild Game Index</button>';
+  html += '<button class="uc-btn" data-action="regen-uht">' + icon('sync') + 'Regenerate UHT</button>';
+  html += '</div>';
+  html += '<div class="uc-tool-group">General</div><div class="uc-tools">';
+  html += '<button class="uc-btn" data-action="refresh">' + icon('refresh') + 'Refresh</button>';
+  html += '<button class="uc-btn" data-action="open-setup">' + icon('gear') + 'Setup</button>';
+  html += '<button class="uc-btn" data-action="open-logs">' + icon('output') + 'Logs</button>';
+  html += '<button class="uc-btn" data-action="open-settings">' + icon('settings-gear') + 'Settings</button>';
+  html += '</div></div>';
+
+  app.innerHTML = html;
+  renderSourceTree();
+}
+
+// ── Source tree ────────────────────────────────────────────────────
+
+function fileIcon(name) {
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  if (['h','hh','hpp','hxx','inl','cpp','cc','cxx','c','mm','m'].includes(ext)) return 'symbol-misc';
+  if (['cs'].includes(ext)) return 'symbol-class';
+  if (['uplugin','uproject','build.cs','target.cs'].includes(ext) || name.endsWith('.Build.cs') || name.endsWith('.Target.cs')) return 'file-code';
+  if (['ush','usf','uplugin'].includes(ext)) return 'file-code';
+  if (['json'].includes(ext)) return 'json';
+  if (['png','jpg','jpeg','svg','tga','exr','hdr'].includes(ext)) return 'file-media';
+  if (['fbx','obj','blend','psd'].includes(ext)) return 'file-media';
+  if (['wav','ogg','mp3'].includes(ext)) return 'file-media';
+  if (['ini','cfg','uini'].includes(ext)) return 'gear';
+  if (['uasset','umap'].includes(ext)) return 'database';
+  return 'file';
+}
+
+function nodeHtml(entry, depth) {
+  const isDir = entry.kind === 'dir';
+  const cache = srcCache.get(entry.path);
+  const loaded = cache && !cache.loading && cache.entries;
+  const open = cache && cache.open;
+  let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
+    (isDir ? icon(open ? 'chevron-down' : 'chevron-right') : '<span style="width:12px"></span>') +
+    icon(isDir ? 'folder' : fileIcon(entry.name)) +
+    '<span class="uc-node-label">' + esc(entry.name) + '</span></div>';
+  if (isDir && open) {
+    html += '<div class="uc-children">';
+    if (!loaded) {
+      html += '<div class="uc-loading">' + (cache && cache.error ? esc(cache.error) : 'Loading…') + '</div>';
+    } else if (!cache.entries.length) {
+      html += '<div class="uc-loading">(empty)</div>';
+    } else {
+      for (const child of cache.entries) html += nodeHtml(child, depth + 1);
+    }
+    html += '</div>';
+  }
+  return html;
+}
+
+function renderSourceTree() {
+  const tree = document.getElementById('uc-tree');
+  if (!tree || !srcRoot) return;
+  const cache = srcCache.get(srcRoot);
+  let html = '';
+  if (!cache || cache.loading) {
+    html = '<div class="uc-loading">Loading ' + esc(srcRoot) + '…</div>';
+    if (!cache) requestSource(srcRoot);
+  } else if (cache.error) {
+    html = '<div class="uc-src-empty">' + esc(cache.error) + '</div>';
+  } else if (!cache.entries || !cache.entries.length) {
+    html = '<div class="uc-src-empty">Source directory is empty.</div>';
+  } else {
+    // Render root's children directly (root itself isn't a clickable node).
+    for (const child of cache.entries) html += nodeHtml(child, 0);
+  }
+  tree.innerHTML = html;
+}
+
+function requestSource(dir) {
+  if (!srcRoot) return;
+  const cache = srcCache.get(dir) || {};
+  cache.loading = true;
+  srcCache.set(dir, cache);
+  vscode.postMessage({ type: 'source:list', path: dir });
+}
+
+// ── Messaging ──────────────────────────────────────────────────────
+
+document.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-action]');
+  if (btn) {
+    const id = btn.dataset.action;
+    if (id === 'fix-issue') {
+      vscode.postMessage({ type: 'action', id, cmd: btn.dataset.cmd });
+    } else {
+      vscode.postMessage({ type: 'action', id });
+    }
+    return;
+  }
+  const node = ev.target.closest('.uc-node');
+  if (!node) return;
+  const path = node.dataset.path;
+  const kind = node.dataset.kind;
+  if (kind === 'file') {
+    if (path) vscode.postMessage({ type: 'source:open', path });
+    return;
+  }
+  // Directory: toggle + lazy-load children on first expand.
+  const cache = srcCache.get(path) || {};
+  cache.open = !cache.open;
+  srcCache.set(path, cache);
+  if (cache.open && !cache.entries && !cache.loading && !cache.error) requestSource(path);
+  renderSourceTree();
+});
+
+window.addEventListener('message', (ev) => {
+  const m = ev.data;
+  if (m.type === 'state') {
+    state = m.state;
+    render();
+  } else if (m.type === 'source') {
+    const cache = srcCache.get(m.dir) || {};
+    cache.loading = false;
+    cache.entries = m.entries || [];
+    cache.error = m.error || null;
+    cache.open = cache.open !== false; // keep open if it was
+    srcCache.set(m.dir, cache);
+    // Ensure the root cache is marked open so children render.
+    if (m.dir === srcRoot) cache.open = true;
+    srcCache.set(m.dir, cache);
+    renderSourceTree();
+  }
+});
+
+vscode.postMessage({ type: 'ready' });
+`;
+
+function serializeState(s: ViewState): object {
+  // ViewState is already plain JSON-safe data; strip nothing.
+  return s as unknown as object;
+}
+
+function getNonce(): string {
+  let text = '';
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  for (let i = 0; i < 32; i++) text += chars.charAt(Math.floor(Math.random() * chars.length));
+  return text;
+}
