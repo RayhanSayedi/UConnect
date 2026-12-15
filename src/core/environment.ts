@@ -9,6 +9,8 @@ import { discoverEngines, defaultEngineSearchRoots, isEngineRoot, resolveUbtLaun
 import { getEngineAdapter } from '../unreal/adapter';
 import { discoverBuildTargets } from '../unreal/targets';
 import { detectClangd } from '../clangd/discovery';
+import { detectClangdForProfile } from '../uclangd/discovery';
+import { ensureClangdConfig } from '../uclangd/clangdConfig';
 import { discoverCompileDatabases, selectCompileDatabase, findRspDirectory } from '../compdb/discovery';
 import { engineIncludeInfo, engineUhtDirs, projectUhtDirs, centralApiDefines, includeFlags } from '../unreal/includePaths';
 
@@ -268,13 +270,21 @@ export async function buildEnvSnapshot(
     if (rspDir && compDb && !compDb.managed) {
       // fine — response files are supported by clangd via arguments
     }
+    // Full profile: managed .clangd at the project root (ancestor of Source/)
+    // carries UE-aware clangd settings. Content-compared — no churn on refresh.
+    if (config.profile === 'full') {
+      ensureClangdConfig(project.projectDir, { backgroundIndex: config.clangdBackgroundIndex });
+    }
   }
 
-  // clangd
+  // clangd — Full profile prefers UClangd (explicit path → auto-detect →
+  // managed → system); Basic profile keeps the stock chain unchanged.
   let clangd = null;
   try {
     const managedPath = path.join(context.globalStorageUri.fsPath, 'clangd');
-    clangd = await detectClangd(config.clangdPath, config.clangdManaged ? managedPath : null, workspace.platform);
+    clangd = config.profile === 'full'
+      ? await detectClangdForProfile(config, managedPath, workspace.platform)
+      : await detectClangd(config.clangdPath, config.clangdManaged ? managedPath : null, workspace.platform);
   } catch (e) {
     log.warn('clangd detection failed', e);
   }

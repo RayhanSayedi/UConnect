@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import path from 'path';
-import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
+import { LanguageClient, LanguageClientOptions, ServerOptions, NotificationType } from 'vscode-languageclient/node';
 import { ClangdInfo, CompDbInfo, EngineInfo } from '../core/types';
 import { UConnectConfig } from '../core/config';
 import { Logger } from '../core/logger';
@@ -9,6 +9,16 @@ import { engineStaticIndexFile } from '../index/engineIndex';
 import { getPlatform } from '../platform/paths';
 
 const log = new Logger('clangd.manager');
+
+/** Custom notification UClangd sends after initialize to advertise UE capabilities. */
+export interface UclangdServerInfo {
+  name?: string;
+  version?: string;
+  uclangd?: boolean;
+  /** Feature flags the fork supports, e.g. 'generatedHeaders', 'uhtContracts'. */
+  features?: string[];
+}
+export const UclangdServerInfoNotification = new NotificationType<UclangdServerInfo>('uclangd/serverInfo');
 
 export type ClangdClientState = 'stopped' | 'starting' | 'running' | 'error';
 
@@ -28,6 +38,7 @@ export class ClangdManager {
   private outputChannel: vscode.LogOutputChannel;
   private state: ClangdClientState = 'stopped';
   private lastError: string | null = null;
+  private uclangdInfo: UclangdServerInfo | null = null;
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly context: vscode.ExtensionContext) {
@@ -48,6 +59,11 @@ export class ClangdManager {
 
   getState(): { state: ClangdClientState; lastError: string | null; client: LanguageClient | null } {
     return { state: this.state, lastError: this.lastError, client: this.client };
+  }
+
+  /** Capability info advertised by UClangd via uclangd/serverInfo, if any. */
+  getUclangdInfo(): UclangdServerInfo | null {
+    return this.uclangdInfo;
   }
 
   /** Append a UConnect-authored line to the "UConnect clangd" output channel. */
@@ -124,6 +140,7 @@ export class ClangdManager {
 
     this.state = 'starting';
     this.lastError = null;
+    this.uclangdInfo = null;
     this.notify();
 
     const args = this.buildArgs(params);
@@ -153,6 +170,13 @@ export class ClangdManager {
     };
 
     const client = new LanguageClient('uconnect-clangd', 'UConnect clangd', serverOptions, clientOptions);
+    // UClangd advertises UE capabilities via a custom notification after init.
+    client.onNotification(UclangdServerInfoNotification, (info) => {
+      this.uclangdInfo = info;
+      log.info(`uclangd/serverInfo: ${JSON.stringify(info)}`);
+      this.outputChannel.appendLine(`UConnect: uclangd capabilities — ${JSON.stringify(info)}`);
+      this.notify();
+    });
     client.onDidChangeState((e) => {
       log.info(`clangd client state -> ${e.newState}`);
       if (e.newState === 1 /* Running */) {
