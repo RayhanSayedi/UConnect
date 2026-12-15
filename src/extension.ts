@@ -18,6 +18,7 @@ import { UConnectTreeProvider as BasicTreeProvider } from './basic/ui/views';
 import { UConnectDashboardProvider as BasicDashboardProvider } from './basic/ui/dashboard';
 import { UConnectStatusBar as BasicStatusBar } from './basic/ui/statusbar';
 import { resolveProfile } from './profile';
+import { SetupWizard } from './ui/setup/wizard';
 import { registerCommands } from './ui/commands';
 import { UConnectCodeActionProvider } from './ui/codeActions';
 import { UConnectCodeLensProvider } from './ui/codeLens';
@@ -675,6 +676,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   indexMonitor.start();
 
+  // First-run setup wizard (Full profile only): picks the clangd backend —
+  // UClangd source build (default), custom path, or stock clangd → Basic.
+  const setupWizard = isBasic ? null : new SetupWizard({
+    context,
+    getState,
+    refresh,
+    restartClangd: async () => {
+      const snap = snapshot;
+      if (!snap?.clangd) return;
+      await clangdManager.restart({
+        clangd: snap.clangd,
+        config: getConfig(),
+        compDb: snap.compDb,
+        engine: snap.engine,
+      });
+    },
+  });
+  context.subscriptions.push(
+    vscode.commands.registerCommand('uconnect.openSetup', () => {
+      if (isBasic) {
+        void vscode.window.showInformationMessage('UConnect Setup is a Full-profile feature.');
+        return;
+      }
+      setupWizard?.show();
+    }),
+  );
+
   // Tick the status bar once a second so the generated-header countdown
   // (debounce -> UHT -> idle-gated clangd restart) stays live.
   const statusTick = setInterval(() => {
@@ -705,6 +733,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         });
       } else {
         logger.info('clangd auto-start skipped', { clangd: !!snap?.clangd, compDb: !!snap?.compDb });
+      }
+      // First run on Full profile: offer the setup wizard (UClangd etc.).
+      if (!isBasic && setupWizard && !SetupWizard.isDone(context)) {
+        setupWizard.show();
       }
     } catch (e) {
       logger.error('clangd auto-start failed', e);

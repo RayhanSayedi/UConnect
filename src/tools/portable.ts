@@ -1,0 +1,244 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
+import { execFile } from 'child_process';
+import { Logger } from '../core/logger';
+import { PlatformInfo } from '../platform/paths';
+
+const log = new Logger('tools.portable');
+
+/**
+ * Portable build-tool provisioning: downloads pinned cmake/ninja binaries
+ * into ~/.local/share/uconnect/tools/<platform>/ so UClangd source builds
+ * work without admin rights or system packages. System-installed tools are
+ * preferred when present; portable copies are the fallback.
+ */
+
+export interface BuildTools {
+  cmake: string;
+  ninja: string;
+  /** ccache/sccache if found — optional, builds work without it. */
+  cache: string | null;
+  /** True when both came from the portable cache (downloaded by us). */
+  portable: boolean;
+}
+
+interface ToolSpec {
+  name: string;
+  /** system binary names to probe on PATH first */
+  systemNames: string[];
+  /** per-platform download descriptor */
+  url: (info: PlatformInfo) => string | null;
+  /** archive layout: relative path of the binary inside the archive */
+  binPath: (info: PlatformInfo) => string;
+}
+
+const CMAKE_VERSION = '3.31.6';
+const NINJA_VERSION = '1.12.1';
+
+function cmakeSpec(info: PlatformInfo): ToolSpec {
+  if (info.isWindows) {
+    return {
+      name: 'cmake',
+      systemNames: ['cmake'],
+      url: () => `https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-windows-x86_64.zip`,
+      binPath: () => 'bin/cmake.exe',
+    };
+  }
+  if (info.isMac) {
+    return {
+      name: 'cmake',
+      systemNames: ['cmake'],
+      url: () => `https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-macos-universal.tar.gz`,
+      binPath: () => 'CMake.app/Contents/bin/cmake',
+    };
+  }
+  const arch = info.platform === 'linux' && process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+  return {
+    name: 'cmake',
+    systemNames: ['cmake'],
+    url: () => `https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-${arch}.tar.gz`,
+    binPath: () => 'bin/cmake',
+  };
+}
+
+function ninjaSpec(info: PlatformInfo): ToolSpec {
+  const plat = info.isWindows ? 'win' : info.isMac ? 'mac' : 'linux';
+  return {
+    name: 'ninja',
+    systemNames: ['ninja', 'ninja-build'],
+    url: () => `https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-${plat}.zip`,
+    binPath: () => info.isWindows ? 'ninja.exe' : 'ninja',
+  };
+}
+
+export function toolsRootDir(info: PlatformInfo, homeDir: string = os.homedir()): string {
+  const tag = info.isWindows ? 'win32-x64' : info.isMac ? `darwin-${process.arch}` : `linux-${process.arch}`;
+  return path.join(homeDir, '.local', 'share', 'uconnect', 'tools', tag);
+}
+
+export function whichOnPath(bin: string, pathEnv: string | undefined = process.env.PATH): string | null {
+  const entries = (pathEnv ?? process.env.PATH ?? '').split(path.delimiter);
+  for (const dir of entries) {
+    if (!dir) continue;
+    for (const name of [bin, `${bin}.exe`, `${bin}.bat`]) {
+      const p = path.join(dir, name);
+      try {
+        if (fs.statSync(p).isFile()) return p;
+      } catch { /* keep looking */ }
+    }
+  }
+  return null;
+}
+
+function run(cmd: string, args: string[], timeoutMs = 120000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: timeoutMs }, (err, _stdout, stderr) => {
+      if (err) reject(new Error(`${cmd} ${args.join(' ')} failed: ${stderr || err.message}`));
+      else resolve();
+    });
+  });
+}
+
+/** Extract .tar.gz/.zip using system tar (bsdtar on Win/macOS handles zip), unzip, or python3. */
+async function extract(archive: string, destDir: string): Promise<void> {
+  fs.mkdirSync(destDir, { recursive: true });
+  const attempts: Array<[string, string[]]> = [
+    ['tar', ['-xf', archive, '-C', destDir]],
+    ['unzip', ['-o', '-q', archive, '-d', destDir]],
+    ['python3', ['-m', 'zipfile', '-e', archive, destDir]],
+  ];
+  let lastErr: unknown = null;
+  for (const [cmd, args] of attempts) {
+    try {
+      await run(cmd, args);
+      return;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('archive extraction failed');
+}
+
+/** Download a URL to a file with optional progress callbacks. Exported for source.ts. */
+export async function downloadToFile(url: string, dest: string, onProgress?: (msg: string) => void): Promise<void> {
+  const https = await import('https');
+  await new Promise<void>((resolve, reject) => {
+    const file = fs.createWriteStream(dest);
+    const req = https.get(url, { headers: { 'User-Agent': 'uconnect' } }, (res) => {
+      if (res.statusCode === 301 || res.statusCode === 302) {
+        file.close();
+        fs.rmSync(dest, { force: true });
+        void downloadToFile(res.headers.location!, dest, onProgress).then(resolve, reject);
+        return;
+      }
+      if (res.statusCode !== 200) {
+        file.close();
+        fs.rmSync(dest, { force: true });
+        reject(new Error(`HTTP ${res.statusCode} for ${url}`));
+        return;
+      }
+      const total = Number(res.headers['content-length'] ?? 0);
+      let got = 0;
+      let lastPct = -1;
+      res.on('data', (chunk: Buffer) => {
+        got += chunk.length;
+        if (total > 0 && onProgress) {
+          const pct = Math.floor((got / total) * 100);
+          if (pct !== lastPct) { lastPct = pct; onProgress(`${pct}%`); }
+        }
+      });
+      res.pipe(file);
+      file.on('finish', () => file.close(() => resolve()));
+    });
+    req.on('error', (e) => { file.close(); fs.rmSync(dest, { force: true }); reject(e); });
+  });
+}
+
+/** Locate a cached portable tool or download+extract it. */
+async function ensureTool(
+  spec: ToolSpec,
+  info: PlatformInfo,
+  onProgress?: (msg: string) => void,
+): Promise<string> {
+  // Prefer a system install.
+  for (const name of spec.systemNames) {
+    const sys = whichOnPath(name, process.env.PATH);
+    if (sys) return sys;
+  }
+
+  const root = toolsRootDir(info);
+  const toolDir = path.join(root, spec.name);
+  const marker = path.join(toolDir, '.complete');
+  const cached = path.join(toolDir, 'payload', spec.binPath(info));
+  if (fs.existsSync(marker) && fs.existsSync(cached)) return cached;
+
+  const url = spec.url(info);
+  if (!url) throw new Error(`No ${spec.name} build available for this platform`);
+
+  const staging = path.join(root, `.dl-${spec.name}-${process.pid}`);
+  fs.rmSync(staging, { recursive: true, force: true });
+  fs.mkdirSync(staging, { recursive: true });
+  const archive = path.join(staging, path.basename(url));
+  onProgress?.(`Downloading ${spec.name}…`);
+  await downloadToFile(url, archive, onProgress);
+  onProgress?.(`Extracting ${spec.name}…`);
+  const payloadDir = path.join(staging, 'payload');
+  await extract(archive, payloadDir);
+  fs.rmSync(archive, { force: true });
+
+  // Locate the binary inside the extracted tree (layout differs per archive).
+  const binRel = spec.binPath(info);
+  let binPath = path.join(payloadDir, binRel);
+  if (!fs.existsSync(binPath)) {
+    // Fallback: search for the binary by name one or two levels deep.
+    const name = path.basename(binRel);
+    const found = findFile(payloadDir, name, 3);
+    if (!found) throw new Error(`${spec.name} binary '${name}' not found in archive`);
+    binPath = found;
+  }
+  if (!info.isWindows) fs.chmodSync(binPath, 0o755);
+
+  fs.rmSync(toolDir, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(toolDir), { recursive: true });
+  fs.renameSync(payloadDir, path.join(toolDir, 'payload'));
+  fs.writeFileSync(marker, url);
+  log.info(`Installed portable ${spec.name}: ${binPath}`);
+  return binPath;
+}
+
+function findFile(dir: string, name: string, depth: number): string | null {
+  if (depth < 0) return null;
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isFile() && e.name === name) return p;
+    if (e.isDirectory()) {
+      const hit = findFile(p, name, depth - 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** Locate a compiler cache (ccache/sccache) — optional accelerator. */
+export function findCacheTool(info: PlatformInfo): string | null {
+  for (const name of ['sccache', 'ccache']) {
+    const hit = whichOnPath(name, process.env.PATH);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Resolve cmake+ninja(+cache) for a source build, downloading if needed. */
+export async function ensureBuildTools(
+  info: PlatformInfo,
+  onProgress?: (msg: string) => void,
+): Promise<BuildTools> {
+  const portable = !whichOnPath('cmake', process.env.PATH)
+    || (!whichOnPath('ninja', process.env.PATH) && !whichOnPath('ninja-build', process.env.PATH));
+  const cmake = await ensureTool(cmakeSpec(info), info, onProgress);
+  const ninja = await ensureTool(ninjaSpec(info), info, onProgress);
+  return { cmake, ninja, cache: findCacheTool(info), portable };
+}

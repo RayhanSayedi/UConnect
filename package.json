@@ -181,6 +181,12 @@
         "icon": "$(chevron-down)"
       },
       {
+        "command": "uconnect.openSetup",
+        "title": "UConnect: Open Setup",
+        "category": "UConnect",
+        "icon": "$(gear)"
+      },
+      {
         "command": "uconnect.toggleBuildOptionsButton",
         "title": "UConnect: Toggle Build Options Button",
         "category": "UConnect"
