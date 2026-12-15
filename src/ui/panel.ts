@@ -187,12 +187,13 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
 
     // Issues as status rows too (error/warn severity drives the icon)
     for (const is of (snap?.issues ?? []).slice(0, 6)) {
+      const err = is.severity === 'error';
       items.push(new PanelItem(
-        is.severity === 'error' ? '$(error) Issue' : '$(warning) Issue',
-        vscode.TreeItemCollapsibleState.None, { type: 'status' },
+        'Issue', vscode.TreeItemCollapsibleState.None, { type: 'status' },
         {
           description: is.message.length > 80 ? is.message.slice(0, 77) + '…' : is.message,
           tooltip: `${is.message}${is.actionCommand ? `\nFix: ${is.actionCommand}` : ''}`,
+          icon: new vscode.ThemeIcon(err ? 'error' : 'warning', new vscode.ThemeColor(err ? 'errorForeground' : 'editorWarning.foreground')),
           command: is.actionCommand ? { command: is.actionCommand, title: 'Fix' } : undefined,
         },
       ));
@@ -225,25 +226,31 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
     const projectDir = this.getState().snapshot?.project?.projectDir ?? null;
     const listing = listSourceDir(dirPath, projectDir);
     if (!('entries' in listing)) {
-      return [new PanelItem(`$(warning) ${listing.error}`, vscode.TreeItemCollapsibleState.None, { type: 'source-empty' })];
+      return [new PanelItem('Error', vscode.TreeItemCollapsibleState.None, { type: 'source-empty' }, {
+        description: listing.error,
+        icon: new vscode.ThemeIcon('warning', new vscode.ThemeColor('editorWarning.foreground')),
+      })];
     }
     const entries = listing.entries;
     if (!entries.length) {
-      return [new PanelItem('(empty)', vscode.TreeItemCollapsibleState.None, { type: 'source-empty' })];
+      return [new PanelItem('(empty)', vscode.TreeItemCollapsibleState.None, { type: 'source-empty' }, {
+        icon: new vscode.ThemeIcon('file'),
+      })];
     }
     return entries.map((e) => {
       if (e.kind === 'dir') {
         return new PanelItem(
-          `$(folder) ${e.name}`, vscode.TreeItemCollapsibleState.Collapsed,
+          e.name, vscode.TreeItemCollapsibleState.Collapsed,
           { type: 'source-dir', dirPath: e.path },
-          { tooltip: e.path },
+          { tooltip: e.path, icon: new vscode.ThemeIcon('folder') },
         );
       }
       return new PanelItem(
-        `$(file) ${e.name}`, vscode.TreeItemCollapsibleState.None,
+        e.name, vscode.TreeItemCollapsibleState.None,
         { type: 'source-file', filePath: e.path },
         {
           tooltip: e.path,
+          icon: new vscode.ThemeIcon(sourceFileIcon(e.name)),
           command: e.path ? { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(e.path)] } : undefined,
         },
       );
@@ -256,32 +263,46 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
     const s = this.getState();
     const eib = s.engineIndexBuilding;
     const items: PanelItem[] = [
-      tool('$(play) Build & Launch Editor', 'uconnect.buildAndLaunchEditor', 'default'),
-      tool('$(tools) Build Editor', 'uconnect.buildEditor'),
-      tool('$(package) Build Game', 'uconnect.buildGame'),
-      tool('$(run) Launch Editor', 'uconnect.launchEditor'),
-      tool('$(sync) Regenerate Generated Headers (UHT)', 'uconnect.regenerateGeneratedHeaders'),
+      tool('Build & Launch Editor', 'uconnect.buildAndLaunchEditor', 'default', 'play'),
+      tool('Build Editor', 'uconnect.buildEditor', undefined, 'tools'),
+      tool('Build Game', 'uconnect.buildGame', undefined, 'package'),
+      tool('Launch Editor', 'uconnect.launchEditor', undefined, 'debug-start'),
+      tool('Regenerate Generated Headers (UHT)', 'uconnect.regenerateGeneratedHeaders', undefined, 'sync'),
     ];
     if (eib) {
-      items.push(tool(`$(debug-${eib.paused ? 'continue' : 'pause'}) ${eib.paused ? 'Resume' : 'Pause'} Engine Index`, eib.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex'));
-      items.push(tool('$(debug-stop) Stop Engine Index', 'uconnect.stopEngineIndex'));
+      items.push(tool(eib.paused ? 'Resume Engine Index' : 'Pause Engine Index', eib.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex', undefined, eib.paused ? 'debug-continue' : 'debug-pause'));
+      items.push(tool('Stop Engine Index', 'uconnect.stopEngineIndex', undefined, 'debug-stop'));
     } else {
-      items.push(tool('$(database) Build Engine Index', 'uconnect.buildEngineIndex'));
+      items.push(tool('Build Engine Index', 'uconnect.buildEngineIndex', undefined, 'database'));
     }
     items.push(
-      tool('$(refresh) Rebuild Game Index', 'uconnect.rebuildGameIndex'),
-      tool('$(refresh) Refresh Environment', 'uconnect.refreshEnvironment'),
-      tool('$(gear) Open Setup', 'uconnect.openSetup'),
-      tool('$(output) Open Logs', 'uconnect.openLogs'),
-      tool('$(settings-gear) Open Settings', 'uconnect.openExtensionSettings'),
+      tool('Rebuild Game Index', 'uconnect.rebuildGameIndex', undefined, 'refresh'),
+      tool('Refresh Environment', 'uconnect.refreshEnvironment', undefined, 'sync'),
+      tool('Open Setup', 'uconnect.openSetup', undefined, 'gear'),
+      tool('Open Logs', 'uconnect.openLogs', undefined, 'output'),
+      tool('Open Settings', 'uconnect.openExtensionSettings', undefined, 'settings-gear'),
     );
     return items;
   }
 }
 
-function tool(label: string, command: string, description?: string): PanelItem {
+function tool(label: string, command: string, description?: string, icon = 'tools'): PanelItem {
   return new PanelItem(label, vscode.TreeItemCollapsibleState.None, { type: 'tool', command }, {
     description,
-    command: { command, title: label.replace(/\$\([^)]*\)\s*/, '') },
+    icon: new vscode.ThemeIcon(icon),
+    command: { command, title: label },
   });
+}
+
+/** Codicon per source file type — mirrors the webview dashboard's mapping. */
+function sourceFileIcon(name: string): string {
+  const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
+  if (['h', 'hh', 'hpp', 'hxx', 'inl', 'cpp', 'cc', 'cxx', 'c', 'mm', 'm'].includes(ext)) return 'symbol-misc';
+  if (ext === 'cs') return 'symbol-class';
+  if (name.endsWith('.Build.cs') || name.endsWith('.Target.cs') || ['uplugin', 'uproject'].includes(ext)) return 'file-code';
+  if (ext === 'json') return 'json';
+  if (['png', 'jpg', 'jpeg', 'svg', 'tga', 'exr', 'hdr', 'psd', 'fbx', 'obj', 'blend', 'wav', 'ogg', 'mp3'].includes(ext)) return 'file-media';
+  if (['ini', 'cfg'].includes(ext)) return 'gear';
+  if (['uasset', 'umap'].includes(ext)) return 'database';
+  return 'file';
 }

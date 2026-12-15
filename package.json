@@ -166,12 +166,6 @@
         "category": "UConnect"
       },
       {
-        "command": "uconnect.dashboardRefresh",
-        "title": "UConnect: Refresh Dashboard",
-        "category": "UConnect",
-        "icon": "$(refresh)"
-      },
-      {
         "command": "uconnect.togglePanelStyle",
         "title": "UConnect: Toggle Panel (Webview / Native)",
         "category": "UConnect",
@@ -367,11 +361,6 @@
   ],
     "menus": {
       "view/title": [
-        {
-          "command": "uconnect.dashboardRefresh",
-          "when": "view == uconnect.dashboard || view == uconnect.panel",
-          "group": "navigation"
-        },
         {
           "command": "uconnect.togglePanelStyle",
           "when": "view == uconnect.dashboard || view == uconnect.panel",

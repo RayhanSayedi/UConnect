@@ -499,7 +499,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('uconnect.dashboardRefresh', () => dashboard.refresh()),
     vscode.commands.registerCommand('uconnect.togglePanelStyle', async () => {
       const cfg = vscode.workspace.getConfiguration('uconnect');
       const next = cfg.get<string>('panelStyle', 'webview') === 'webview' ? 'tree' : 'webview';
