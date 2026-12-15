@@ -195,7 +195,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); background: var(--vscode-sideBar-background, var(--vscode-editor-background)); overflow-x: hidden; }
   .uc { padding: 4px 10px 20px; }
 
   .uc-section { margin-bottom: 6px; }
@@ -218,7 +218,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
 
   /* Resizable sections — thin divider line under each category title acts
      as the drag handle (ns-resize cursor, highlights on hover/drag) */
-  .uc-body { overflow-y: auto; scrollbar-width: thin; scrollbar-color: transparent transparent; transition: scrollbar-color .2s ease; }
+  .uc-body { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: transparent transparent; transition: scrollbar-color .2s ease; }
   .uc-body:hover { scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(128,128,128,.4)) transparent; }
   .uc-body::-webkit-scrollbar { width: 8px; }
   .uc-body::-webkit-scrollbar-track { background: transparent; }
