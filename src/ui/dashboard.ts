@@ -88,8 +88,103 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
         }
         return;
       }
+      if (msg?.type === 'source:menu') {
+        await this.sourceMenu(String(msg.path ?? ''), String(msg.kind ?? ''));
+        return;
+      }
     } catch (e) {
       log.error('dashboard message failed', e);
+    }
+  }
+
+  /** Right-click context menu for Source tree nodes. */
+  private async sourceMenu(path: string, kind: string): Promise<void> {
+    const uri = vscode.Uri.file(path);
+    const isDir = kind === 'dir';
+    interface Item extends vscode.QuickPickItem { id: string }
+    const items: Item[] = [];
+    if (isDir) {
+      items.push(
+        { id: 'add-class', label: '$(add) Add Class…', description: 'UE class (wizard)' },
+        { id: 'new-file', label: '$(new-file) New File…' },
+        { id: 'new-folder', label: '$(new-folder) New Folder…' },
+        { id: 'sep1', label: '', kind: vscode.QuickPickItemKind.Separator } as unknown as Item,
+        { id: 'reveal', label: '$(folder-opened) Reveal in File Explorer' },
+        { id: 'refresh', label: '$(refresh) Refresh' },
+      );
+    } else {
+      items.push(
+        { id: 'open', label: '$(go-to-file) Open', description: path },
+        { id: 'open-side', label: '$(split-horizontal) Open to the Side' },
+        { id: 'sep1', label: '', kind: vscode.QuickPickItemKind.Separator } as unknown as Item,
+        { id: 'reveal', label: '$(folder-opened) Reveal in File Explorer' },
+        { id: 'copy-path', label: '$(copy) Copy Path' },
+        { id: 'sep2', label: '', kind: vscode.QuickPickItemKind.Separator } as unknown as Item,
+        { id: 'rename', label: '$(edit) Rename…' },
+        { id: 'delete', label: '$(trash) Delete', description: 'Move to trash' },
+      );
+    }
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: path });
+    if (!pick) return;
+    switch (pick.id) {
+      case 'add-class':
+        await vscode.commands.executeCommand('uconnect.addClass', path);
+        return;
+      case 'open': {
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(doc, { preview: true });
+        return;
+      }
+      case 'open-side': {
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+        return;
+      }
+      case 'reveal':
+        await vscode.commands.executeCommand('revealFileInOS', uri);
+        return;
+      case 'refresh':
+        this.view?.webview.postMessage({ type: 'source:refresh' });
+        return;
+      case 'copy-path':
+        await vscode.env.clipboard.writeText(path);
+        return;
+      case 'new-file':
+      case 'new-folder': {
+        const isFile = pick.id === 'new-file';
+        const name = await vscode.window.showInputBox({
+          prompt: isFile ? 'File name' : 'Folder name',
+          placeHolder: isFile ? 'MyClass.h' : 'SubFolder',
+          validateInput: (v) => (!v.trim() ? 'Name required' : /[\\/]/.test(v) ? 'No path separators' : undefined),
+        });
+        if (!name) return;
+        const target = vscode.Uri.joinPath(uri, name.trim());
+        if (isFile) await vscode.workspace.fs.writeFile(target, new Uint8Array(0));
+        else await vscode.workspace.fs.createDirectory(target);
+        const doc = isFile ? await vscode.workspace.openTextDocument(target) : undefined;
+        if (doc) await vscode.window.showTextDocument(doc, { preview: false });
+        this.view?.webview.postMessage({ type: 'source:refresh' });
+        return;
+      }
+      case 'rename': {
+        const name = await vscode.window.showInputBox({
+          prompt: 'New name', value: path.split(/[\\/]/).pop(),
+          validateInput: (v) => (!v.trim() ? 'Name required' : /[\\/]/.test(v) ? 'No path separators' : undefined),
+        });
+        if (!name || name.trim() === path.split(/[\\/]/).pop()) return;
+        const target = vscode.Uri.joinPath(vscode.Uri.file(path.split(/[\\/]/).slice(0, -1).join('/')), name.trim());
+        await vscode.workspace.fs.rename(uri, target);
+        this.view?.webview.postMessage({ type: 'source:refresh' });
+        return;
+      }
+      case 'delete': {
+        const yes = await vscode.window.showWarningMessage(
+          `Delete '${path.split(/[\\/]/).pop()}'?`, { modal: true }, 'Move to Trash');
+        if (yes !== 'Move to Trash') return;
+        await vscode.workspace.fs.delete(uri, { recursive: true, useTrash: true });
+        this.view?.webview.postMessage({ type: 'source:refresh' });
+        return;
+      }
     }
   }
 
@@ -255,8 +350,10 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-btn { display: flex; align-items: center; gap: 6px; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.14)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 5px; padding: 6px 9px; font-size: 11.5px; cursor: pointer; text-align: left; }
   .uc-btn:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.24)); }
   .uc-btn.danger { color: #f48771; }
-  .uc-btn:disabled { opacity: .45; cursor: default; }
+  .uc-btn:disabled { opacity: .55; cursor: default; }
   .uc-btn .codicon { flex: none; }
+  .uc-spin { animation: uc-rot .9s linear infinite; display: inline-block; }
+  @keyframes uc-rot { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -296,6 +393,24 @@ function esc(s) {
 }
 
 function dot(status) { return '<span class="uc-dot ' + status + '"></span>'; }
+
+// Optimistic busy tracking: a clicked action shows its spinner instantly;
+// the next 'state' push clears this and the server-side actionBusy/isBuilding
+// flags take over until the command actually finishes.
+const pendingActions = new Set();
+function actionBusy(id) {
+  if (pendingActions.has(id)) return true;
+  const busy = (state && state.actionBusy) || [];
+  if (busy.includes(id)) return true;
+  if (state && state.isBuilding && (id === 'build-editor' || id === 'build-game' || id === 'build-launch')) return true;
+  return false;
+}
+function btn(id, iconName, labelHtml) {
+  const b = actionBusy(id);
+  return '<button class="uc-btn" data-action="' + id + '"' + (b ? ' disabled' : '') + '>' +
+    '<span class="codicon codicon-' + (b ? 'sync uc-spin' : iconName) + '"></span> ' +
+    labelHtml + (b ? '…' : '') + '</button>';
+}
 
 // One status list row: dot + label + short value; full detail in title tooltip.
 function row(label, status, value, tooltip) {
@@ -359,16 +474,28 @@ function render() {
     cdb ? esc(cdb.entryCount) + ' TUs' : 'missing',
     cdb ? 'source: ' + cdb.source + '\npath: ' + cdb.path + '\ndirectory: ' + cdb.directory + (cdb.managed ? '\nmanaged: yes' : '') : 'No compilation database — generate via UBT / UConnect Setup.');
 
-  // Game index
+  // Game index — clangd's live workDone progress (percentage + message)
+  // is merged in so indexing shows real progress, not just a shard count.
   const idx = s.index;
-  html += row('Game Index', idx && idx.indexing ? 'busy' : (idx && idx.fileCount > 0 ? 'ok' : 'warn'),
-    idx ? (idx.indexing ? 'indexing… ' + idx.fileCount : idx.fileCount + ' shards') : '—',
-    'clangd background index shards\n' + (idx ? 'files: ' + idx.fileCount + '\nindexing: ' + idx.indexing + (idx.lastGrowthAt ? '\nlast growth: ' + fmtTime(idx.lastGrowthAt) : '') : 'no data'));
+  const cp = s.clangdProgress;
+  const cpActive = cp && (cp.title || '').toLowerCase().includes('index');
+  const idxVal = idx
+    ? (cpActive && cp.percentage !== undefined
+        ? 'indexing ' + Math.round(cp.percentage) + '%'
+        : idx.indexing ? 'indexing… ' + idx.fileCount : idx.fileCount + ' shards')
+    : '—';
+  const idxTip = [
+    'clangd background index shards',
+    idx ? 'files: ' + idx.fileCount + '\nindexing: ' + idx.indexing + (idx.lastGrowthAt ? '\nlast growth: ' + fmtTime(idx.lastGrowthAt) : '') : 'no data',
+    cpActive ? 'clangd: ' + (cp.title || '') + (cp.message ? ' — ' + cp.message : '') + (cp.percentage !== undefined ? ' (' + Math.round(cp.percentage) + '%)' : '') : '',
+  ].filter(Boolean).join('\n');
+  html += row('Game Index', idx && idx.indexing ? 'busy' : (idx && idx.fileCount > 0 ? 'ok' : 'warn'), idxVal, idxTip);
 
   // Engine static index
   const ei = snap && snap.engineIndex;
   const eiSize = ei && ei.sizeBytes > 0 ? ' · ' + Math.round(ei.sizeBytes / 1048576) + ' MB' : '';
-  html += row('Engine Index', ei && ei.state === 'ready' ? 'ok' : 'warn',
+  const eiSev = ei ? (ei.state === 'ready' ? 'ok' : ei.state === 'stale' ? 'warn' : 'info') : 'info';
+  html += row('Engine Index', eiSev,
     ei ? esc(ei.state) + eiSize : 'not built',
     ei ? 'state: ' + ei.state + eiSize + '\npath: ' + ei.idxPath + (ei.builtAt ? '\nbuilt: ' + fmtTime(ei.builtAt) : '') + (ei.headerCount ? '\nheaders: ' + ei.headerCount : '') : 'Shared engine static index — build via Tools → Build Engine Index.');
 
@@ -399,9 +526,9 @@ function render() {
       'last run: ' + (gh.lastRunAt ? fmtTime(gh.lastRunAt) + (gh.lastRunOk === false ? ' (FAILED)' : gh.lastRunOk ? ' (ok)' : '') : 'never'),
     ];
     ghTip = parts.filter(Boolean).join('\n');
-    html += row('Generated Headers', gh.staleCount > 0 ? 'warn' : 'ok', ghVal, ghTip);
+    html += row('Header Info', gh.staleCount > 0 ? 'warn' : 'ok', ghVal, ghTip);
   } else {
-    html += row('Generated Headers', 'warn', '—', 'UHT status unavailable (no project).');
+    html += row('Header Info', 'warn', '—', 'UHT status unavailable (no project).');
   }
 
   // Build
@@ -442,10 +569,10 @@ function render() {
   html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Tools</span></div>' +
     '<div class="uc-body" id="uc-body-tools">';
   html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
-  html += '<button class="uc-btn" data-action="build-launch">' + icon('play') + 'Build &amp; Launch</button>';
-  html += '<button class="uc-btn" data-action="build-editor">' + icon('tools') + 'Build Editor</button>';
-  html += '<button class="uc-btn" data-action="build-game">' + icon('package') + 'Build Game</button>';
-  html += '<button class="uc-btn" data-action="launch-editor">' + icon('run') + 'Launch Editor</button>';
+  html += btn('build-launch', 'play', 'Build &amp; Launch');
+  html += btn('build-editor', 'tools', 'Build Editor');
+  html += btn('build-game', 'package', 'Build Game');
+  html += btn('launch-editor', 'run', 'Launch Editor');
   html += '</div>';
   html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
   if (eib) {
@@ -454,8 +581,8 @@ function render() {
   } else {
     html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + 'Build Engine Index</button>';
   }
-  html += '<button class="uc-btn" data-action="rebuild-game-index">' + icon('refresh') + 'Rebuild Game Index</button>';
-  html += '<button class="uc-btn" data-action="regen-uht">' + icon('sync') + 'Regenerate UHT</button>';
+  html += btn('rebuild-game-index', 'refresh', 'Rebuild Game Index');
+  html += btn('regen-uht', 'sync', 'Regenerate UHT');
   html += '</div>';
   html += '<div class="uc-tool-group">General</div><div class="uc-tools">';
   html += '<button class="uc-btn" data-action="refresh">' + icon('refresh') + 'Refresh</button>';
@@ -562,14 +689,17 @@ function requestSource(dir) {
 // ── Messaging ──────────────────────────────────────────────────────
 
 document.addEventListener('click', (ev) => {
-  const btn = ev.target.closest('[data-action]');
-  if (btn) {
-    const id = btn.dataset.action;
+  const btnEl = ev.target.closest('[data-action]');
+  if (btnEl && !btnEl.disabled) {
+    const id = btnEl.dataset.action;
+    pendingActions.add(id);
+    setTimeout(() => pendingActions.delete(id), 30000); // safety net
     if (id === 'fix-issue') {
-      vscode.postMessage({ type: 'action', id, cmd: btn.dataset.cmd });
+      vscode.postMessage({ type: 'action', id, cmd: btnEl.dataset.cmd });
     } else {
       vscode.postMessage({ type: 'action', id });
     }
+    render();
     return;
   }
   const node = ev.target.closest('.uc-node');
@@ -591,6 +721,15 @@ document.addEventListener('click', (ev) => {
   saveUi();
   if (cache.open && !cache.entries && !cache.loading && !cache.error) requestSource(path);
   renderSourceTree();
+});
+
+// Right-click on a Source tree node → native QuickPick menu (Add Class on
+// folders is the top entry, mirroring the editor's context menu).
+document.addEventListener('contextmenu', (ev) => {
+  const node = ev.target.closest('.uc-node');
+  if (!node || !node.dataset.path) return;
+  ev.preventDefault();
+  vscode.postMessage({ type: 'source:menu', path: node.dataset.path, kind: node.dataset.kind });
 });
 
 // ── Section resize grips ───────────────────────────────────────────
@@ -624,7 +763,12 @@ window.addEventListener('message', (ev) => {
   const m = ev.data;
   if (m.type === 'state') {
     state = m.state;
+    pendingActions.clear(); // server-side actionBusy/isBuilding now authoritative
     render();
+  } else if (m.type === 'source:refresh') {
+    // A file op mutated the tree — drop cached listings and re-render.
+    srcCache.clear();
+    renderSourceTree();
   } else if (m.type === 'source') {
     const cache = srcCache.get(m.dir) || {};
     cache.loading = false;

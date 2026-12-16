@@ -90,6 +90,9 @@ export class SetupWizard {
       case 'build-uclangd':
         void this.startBuild();
         return;
+      case 'engine-index-build':
+        await vscode.commands.executeCommand('uconnect.buildEngineIndex');
+        return;
       case 'cancel-build':
         this.buildAbort?.abort();
         return;
@@ -217,6 +220,8 @@ export class SetupWizard {
     tools.push(this.reqRow('Disk space', true, 'need ~8 GB free for source + build'));
 
     const detected = snap?.clangd?.kind === 'uclangd' ? snap.clangd : null;
+    const ei = snap?.engineIndex;
+    const eiState = ei ? `${ei.state}${ei.sizeBytes > 0 ? ` · ${Math.round(ei.sizeBytes / 1048576)} MB` : ''}` : 'not built';
 
     const cards: string[] = [];
     // Card 1 — UClangd source build (default)
@@ -248,6 +253,19 @@ export class SetupWizard {
     <div class="uc-col"><h3>Environment</h3>${reqs.join('')}
       <h3 class="uc-mt">Build tools <span class="uc-hint">(for source build)</span></h3>${tools.join('')}</div>
     <div class="uc-col"><h3>clangd backend</h3>${cards.join('')}</div>
+  </div>
+  <h3 class="uc-mt">Engine Indexing <span class="uc-hint">— optional, not required</span></h3>
+  <div class="uc-card">
+    <div class="uc-card-head"><strong>Shared engine static index</strong><span class="uc-card-status" style="margin:0 0 0 auto">${esc(eiState)}</span></div>
+    <div class="uc-card-desc">
+      <strong>What it unlocks:</strong> clangd resolves engine headers (CoreUObject, Engine, …) through one shared index instead of re-parsing them inside every project translation unit. That means faster go-to-definition / find-references / hover into engine code, lower RAM per file, and more accurate completions across engine APIs.<br><br>
+      <strong>Cost:</strong> one-time indexer build per engine version (~30–90 min of CPU, several GB of RAM while running, ~10–30 GB disk). The index is reused by every project on that engine and survives VS Code restarts; it is incremental, so engine updates only re-index what changed.<br><br>
+      <strong>Without it:</strong> everything still works — clangd falls back to parsing engine headers per file, which is slower and heavier but fully functional.
+    </div>
+    <div class="uc-card-btns">
+      <button class="uc-btn" data-action="engine-index-build">${ei?.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index'}</button>
+      <span class="uc-hint" style="align-self:center">also available under Tools → Build Engine Index</span>
+    </div>
   </div>
   ${logHtml}
   <div class="uc-foot">

@@ -12,7 +12,10 @@ export class UConnectStatusBar {
   private readonly item: vscode.StatusBarItem;
 
   constructor(private readonly hub: StatusHub) {
-    this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+    // Bottom-right status item, next to the Problems error/warning counts.
+    // Priority tunes ordering within the right-aligned group — nudge this
+    // constant if it needs to sit further left/right of the Problems item.
+    this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
     this.item.name = 'UConnect';
     this.item.command = 'uconnect.showQuickPick';
     this.item.show();
@@ -116,7 +119,9 @@ export class UConnectStatusBar {
     const eiSize = ei && ei.sizeBytes > 0 ? ` (${Math.round(ei.sizeBytes / 1048576)} MB)` : '';
     out.push({
       id: 'engine-index', source: 'engine-index',
-      severity: ei?.state === 'ready' ? 'ok' : 'warn',
+      // 'missing' is optional — informational, never a warning. 'stale'
+      // (engine updated since build) still warrants attention.
+      severity: ei?.state === 'ready' ? 'ok' : ei?.state === 'stale' ? 'warn' : 'info',
       text: ei ? `engine index · ${ei.state}${eiSize}` : 'engine index · not built',
       detail: ei
         ? `state: ${ei.state}${eiSize}\npath: ${ei.idxPath}${ei.builtAt ? `\nbuilt: ${new Date(ei.builtAt).toLocaleString()}` : ''}${ei.headerCount ? `\nheaders: ${ei.headerCount}` : ''}`
@@ -220,6 +225,16 @@ export class UConnectStatusBar {
     } else if (idx?.severity === 'busy') {
       this.item.text = `$(sync~spin) UConnect indexing`;
     } else {
+      // Any other busy work (clangd indexing progress, UHT run, …) gets the
+      // headline slot so it's visible without opening the Hub.
+      const busy = entries.find((e) => e.severity === 'busy' && !e.id.startsWith('ev-') &&
+        !['build', 'engine-index-build', 'index'].includes(e.id));
+      if (busy) {
+        const short = busy.text.length > 44 ? busy.text.slice(0, 41) + '…' : busy.text;
+        this.item.text = `$(sync~spin) UConnect: ${short}`;
+        this.item.tooltip = this.hub.tooltipMarkdown();
+        return;
+      }
       const nErr = entries.filter((e) => e.severity === 'error').length;
       const nWarn = entries.filter((e) => e.severity === 'warn').length;
       if (nErr > 0) {

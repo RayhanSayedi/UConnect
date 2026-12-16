@@ -20,6 +20,7 @@ import { SetupWizard } from './ui/setup/wizard';
 import { applyEditorColorScheme } from './theme/editorColors';
 import { registerCommands } from './ui/commands';
 import { UhtService } from './unreal/uhtRunner';
+import { ClassWizard } from './ui/classWizard';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
 import { probeToolVersion } from './clangd/discovery';
 import {
@@ -104,6 +105,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let engineIndexProgress: { done: number; total: number; paused?: boolean } | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
+  const actionBusy = new Set<string>();
   const buildHistory: BuildHistoryEntry[] = [];
   const notifiedMissingGen = new Set<string>();
   let genHeaderBuildTimer: NodeJS.Timeout | null = null;
@@ -123,6 +125,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     buildHistory: [...buildHistory],
     requirements,
     engineIndexBuilding: engineIndexProgress,
+    clangdProgress: clangdManager.getWorkProgress(),
+    actionBusy: [...actionBusy],
     generatedHeaders: uhtService.status(),
   });
 
@@ -295,6 +299,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       statusBar.update(getState());
     }),
     indexMonitor.onChange(() => {
+      refreshAll();
+      statusBar.update(getState());
+    }),
+    // clangd workDone progress (background indexing) → StatusHub pinned
+    // entry + dashboard state. The built-in VS Code progress UI is
+    // suppressed by the languageclient middleware — everything lives here.
+    clangdManager.onWorkDoneProgress((p) => {
+      const pct = p.percentage !== undefined ? ` ${Math.round(p.percentage)}%` : '';
+      const title = (p.title ?? 'clangd').toLowerCase();
+      if (p.kind === 'end') {
+        hub.remove('clangd-progress');
+        hub.event('clangd', `${title} finished`, { severity: 'ok', ttlMs: 15000 });
+      } else {
+        const msg = p.message ? ` — ${p.message}` : '';
+        hub.upsert({
+          id: 'clangd-progress',
+          source: 'clangd',
+          severity: 'busy',
+          text: `${title}${pct}${msg}`.slice(0, 120),
+          detail: [p.title, p.message, p.percentage !== undefined ? `${Math.round(p.percentage)}%` : ''].filter(Boolean).join('\n'),
+        });
+      }
       refreshAll();
       statusBar.update(getState());
     }),
@@ -513,6 +539,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     hub,
     setIsBuilding: (b) => {
       isBuilding = b;
+      void vscode.commands.executeCommand('setContext', 'uconnect.isBuilding', b);
       // A finished build may have regenerated .generated.h files — re-check
       // tracked headers so stale statuses clear (or trigger UHT if not).
       if (!b) uhtService.reanalyzeAll();
@@ -542,6 +569,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
     getEngineIndexProgress: () => engineIndexProgress,
     regenerateGeneratedHeaders: () => uhtService.runNow(),
+    setActionBusy: (id, busy) => {
+      if (busy) actionBusy.add(id); else actionBusy.delete(id);
+      refreshAll();
+      statusBar.update(getState());
+    },
   });
   context.subscriptions.push(...commandDisposables, { dispose: () => buildDiagnostics.dispose() });
 
@@ -582,6 +614,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.commands.registerCommand('uconnect.openSetup', () => {
       setupWizard.show();
+    }),
+  );
+
+  // Add C++ Class wizard — generates real UE classes via the engine's own
+  // templates. Triggered from the dashboard Source tree context menu or
+  // the command palette (optional dir arg = target folder).
+  const classWizard = new ClassWizard({
+    getSnapshot: () => snapshot as never,
+    refresh,
+    onClassCreated: (headerPath, cppPath) => {
+      // New UCLASS headers need UHT (.generated.h) — kick the staleness
+      // watcher so regeneration starts without waiting for an edit.
+      uhtService.onHeaderChanged(headerPath);
+      clangdManager.notifyFileChanges([headerPath, cppPath]);
+    },
+  });
+  context.subscriptions.push(
+    vscode.commands.registerCommand('uconnect.addClass', (dirPath?: string) => {
+      const snap = snapshot;
+      const dir = typeof dirPath === 'string' && dirPath
+        ? dirPath
+        : snap?.project ? path.join(snap.project.projectDir, 'Source') : '';
+      void classWizard.addClassAtDir(dir);
     }),
   );
 

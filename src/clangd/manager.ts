@@ -22,6 +22,15 @@ export const UclangdServerInfoNotification = new NotificationType<UclangdServerI
 
 export type ClangdClientState = 'stopped' | 'starting' | 'running' | 'error';
 
+/** clangd workDone progress snapshot (indexing, etc.). */
+export interface ClangdWorkProgress {
+  token: string | number;
+  title?: string;
+  message?: string;
+  percentage?: number;
+  kind: 'begin' | 'report' | 'end';
+}
+
 export interface ClangdStartParams {
   clangd: ClangdInfo;
   config: UConnectConfig;
@@ -40,6 +49,9 @@ export class ClangdManager {
   private lastError: string | null = null;
   private uclangdInfo: UclangdServerInfo | null = null;
   private readonly listeners = new Set<() => void>();
+  private readonly progressListeners = new Set<(p: ClangdWorkProgress) => void>();
+  private readonly activeProgress = new Map<string | number, { title?: string; message?: string; percentage?: number }>();
+  private lastProgressToken: string | number | null = null;
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.outputChannel = vscode.window.createOutputChannel('UConnect clangd', { log: true });
@@ -64,6 +76,19 @@ export class ClangdManager {
   /** Capability info advertised by UClangd via uclangd/serverInfo, if any. */
   getUclangdInfo(): UclangdServerInfo | null {
     return this.uclangdInfo;
+  }
+
+  /** Subscribe to clangd workDone progress (indexing etc.). */
+  onWorkDoneProgress(listener: (p: ClangdWorkProgress) => void): vscode.Disposable {
+    this.progressListeners.add(listener);
+    return new vscode.Disposable(() => this.progressListeners.delete(listener));
+  }
+
+  /** Most recently updated active progress entry, or null when idle. */
+  getWorkProgress(): { title?: string; message?: string; percentage?: number; kind: string } | null {
+    if (this.lastProgressToken === null) return null;
+    const v = this.activeProgress.get(this.lastProgressToken);
+    return v ? { ...v, kind: 'report' } : null;
   }
 
   /** Append a UConnect-authored line to the "UConnect clangd" output channel. */
@@ -183,6 +208,40 @@ export class ClangdManager {
         configurationSection: 'uconnect',
       },
       outputChannel: this.outputChannel,
+      middleware: {
+        // clangd's workDone progress (background indexing etc.) is surfaced
+        // through the UConnect Hub instead of VS Code's transient
+        // notification progress UI — next() is intentionally not called.
+        handleWorkDoneProgress: (_token, params, _next) => {
+          const p = params as { kind?: string; title?: string; message?: string; percentage?: number; cancellable?: boolean };
+          const token = _token as string | number;
+          this.lastProgressToken = token;
+          if (p.kind === 'end') {
+            this.activeProgress.delete(token);
+            if (this.lastProgressToken === token) this.lastProgressToken = null;
+          } else {
+            const prev = this.activeProgress.get(token) ?? {};
+            this.activeProgress.set(token, {
+              title: p.title ?? prev.title,
+              message: p.message ?? prev.message,
+              percentage: p.percentage ?? prev.percentage,
+            });
+          }
+          const kind = (p.kind === 'begin' ? 'begin' : p.kind === 'end' ? 'end' : 'report') as ClangdWorkProgress['kind'];
+          const snap = this.activeProgress.get(token);
+          for (const l of this.progressListeners) {
+            try {
+              l({
+                token,
+                kind,
+                title: p.title ?? snap?.title,
+                message: p.message ?? snap?.message,
+                percentage: p.percentage ?? snap?.percentage,
+              });
+            } catch { /* ignore */ }
+          }
+        },
+      },
     };
 
     const client = new LanguageClient('uconnect-clangd', 'UConnect clangd', serverOptions, clientOptions);

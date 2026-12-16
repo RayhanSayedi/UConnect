@@ -23,6 +23,7 @@ import {
   stopEngineIndexBuild,
 } from '../index/engineIndex';
 import { UbtRunner, pickTarget } from '../build/ubt';
+import { ensureLinuxLaunchConfig } from '../unreal/launchConfig';
 import { BuildDiagnostics } from '../build/diagnostics';
 import { Logger } from '../core/logger';
 import { StatusHub } from './hub';
@@ -46,6 +47,8 @@ export interface CommandContext {
   setEngineIndexProgress: (p: { done: number; total: number; paused?: boolean } | null) => void;
   getEngineIndexProgress?: () => { done: number; total: number; paused?: boolean } | null;
   regenerateGeneratedHeaders: () => Promise<{ ran: boolean; detail: string }>;
+  /** Dashboard action ids currently busy — drives button spinners. */
+  setActionBusy?: (id: string, busy: boolean) => void;
   /** Status aggregation hub — status bar, tooltip, and quick pick read from it. */
   hub: StatusHub;
 }
@@ -176,19 +179,36 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     vscode.window.showInformationMessage(`UConnect clangd\n${lines}`);
   }));
 
-  disposables.push(vscode.commands.registerCommand('uconnect.buildEditor', () => runBuild(ctx, 'editor')));
-  disposables.push(vscode.commands.registerCommand('uconnect.buildGame', () => runBuild(ctx, 'game')));
+  disposables.push(vscode.commands.registerCommand('uconnect.buildEditor', () => runBuild(ctx, 'editor', 'build-editor')));
+  disposables.push(vscode.commands.registerCommand('uconnect.buildGame', () => runBuild(ctx, 'game', 'build-game')));
 
   disposables.push(vscode.commands.registerCommand('uconnect.openExtensionSettings', () =>
     vscode.commands.executeCommand('workbench.action.openSettings', '@ext:uconnect-dev.uconnect')));
 
   disposables.push(vscode.commands.registerCommand('uconnect.buildAndLaunchEditor', async () => {
-    if (await runBuild(ctx, 'editor')) {
-      launchProjectEditor(ctx);
+    ctx.setActionBusy?.('build-launch', true);
+    try {
+      if (await runBuild(ctx, 'editor', 'build-launch')) {
+        await launchProjectEditor(ctx);
+      }
+    } finally {
+      ctx.setActionBusy?.('build-launch', false);
     }
   }));
-  disposables.push(vscode.commands.registerCommand('uconnect.launchEditor', () => {
-    launchProjectEditor(ctx);
+  disposables.push(vscode.commands.registerCommand('uconnect.launchEditor', async () => {
+    ctx.setActionBusy?.('launch-editor', true);
+    try {
+      await launchProjectEditor(ctx);
+    } finally {
+      // Keep the spinner visible briefly — launch is near-instant but the
+      // user asked for visible feedback on the button.
+      setTimeout(() => ctx.setActionBusy?.('launch-editor', false), 1200);
+    }
+  }));
+  // Shown in the editor title bar while a build runs (replaces the action
+  // buttons via the uconnect.isBuilding when-clause).
+  disposables.push(vscode.commands.registerCommand('uconnect.buildBusy', () => {
+    vscode.window.showInformationMessage('UConnect: a build is already in progress.');
   }));
   disposables.push(vscode.commands.registerCommand('uconnect.buildMenu', () => showBuildMenu(ctx)));
 
@@ -307,15 +327,20 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.regenerateGeneratedHeaders', async () => {
-    const result = await ctx.regenerateGeneratedHeaders();
-    if (!result.ran) {
-      ctx.hub.event('uht', 'UHT regeneration did not run', { severity: 'warn', detail: result.detail });
-      vscode.window.showWarningMessage(`UConnect: UHT did not run — ${result.detail}`);
-      return;
+    ctx.setActionBusy?.('regen-uht', true);
+    try {
+      const result = await ctx.regenerateGeneratedHeaders();
+      if (!result.ran) {
+        ctx.hub.event('uht', 'UHT regeneration did not run', { severity: 'warn', detail: result.detail });
+        vscode.window.showWarningMessage(`UConnect: UHT did not run — ${result.detail}`);
+        return;
+      }
+      ctx.hub.event('uht', 'Generated headers regenerated (UHT)', { severity: 'ok', detail: result.detail });
+      vscode.window.showInformationMessage(`UConnect: ${result.detail}. clangd will refresh once you are idle.`);
+      await ctx.refresh();
+    } finally {
+      ctx.setActionBusy?.('regen-uht', false);
     }
-    ctx.hub.event('uht', 'Generated headers regenerated (UHT)', { severity: 'ok', detail: result.detail });
-    vscode.window.showInformationMessage(`UConnect: ${result.detail}. clangd will refresh once you are idle.`);
-    await ctx.refresh();
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.installClangdIndexer', async () => {
@@ -452,7 +477,7 @@ async function maybeStartClangd(ctx: CommandContext): Promise<void> {
   });
 }
 
-async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<boolean> {
+async function runBuild(ctx: CommandContext, kind: 'editor' | 'game', actionId?: string): Promise<boolean> {
   const snap = ctx.getSnapshot();
   if (!snap?.project || !snap.engine) {
     vscode.window.showWarningMessage('UConnect: project or engine not resolved.');
@@ -470,6 +495,7 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<b
   }
 
   ctx.setIsBuilding(true);
+  if (actionId) ctx.setActionBusy?.(actionId, true);
   ctx.buildDiagnostics.clear();
   try {
     const result = await vscode.window.withProgress(
@@ -535,6 +561,7 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game'): Promise<b
     return false;
   } finally {
     ctx.setIsBuilding(false);
+    if (actionId) ctx.setActionBusy?.(actionId, false);
   }
 }
 
@@ -546,7 +573,7 @@ function editorBinary(engineRoot: string): string | null {
   return fs.existsSync(bin) ? bin : null;
 }
 
-function launchProjectEditor(ctx: CommandContext): boolean {
+async function launchProjectEditor(ctx: CommandContext): Promise<boolean> {
   const snap = ctx.getSnapshot();
   if (!snap?.project || !snap.engine) {
     vscode.window.showWarningMessage('UConnect: project or engine not resolved.');
@@ -557,7 +584,17 @@ function launchProjectEditor(ctx: CommandContext): boolean {
     vscode.window.showWarningMessage(`UConnect: UnrealEditor binary not found under ${snap.engine.rootPath}/Engine/Binaries.`);
     return false;
   }
-  const proc = spawn(bin, [snap.project.uprojectPath], { detached: true, stdio: 'ignore' });
+  const platform = getPlatform();
+  if (platform.isLinux) {
+    // UE on Linux needs X11 (Wayland unsupported) and this device skips the
+    // heavy C++ debugger — enforce both in the workspace launch config.
+    await ensureLinuxLaunchConfig(snap.project.projectDir, snap.engine.rootPath, snap.project.uprojectPath)
+      .catch((e) => log.warn('launch config check failed', e));
+  }
+  const env = platform.isLinux
+    ? { ...process.env, SDL_VIDEODRIVER: 'x11' }
+    : process.env;
+  const proc = spawn(bin, [snap.project.uprojectPath], { detached: true, stdio: 'ignore', env });
   proc.unref();
   log.info(`launched editor: ${bin} ${snap.project.uprojectPath}`);
   return true;
@@ -581,6 +618,6 @@ async function showBuildMenu(ctx: CommandContext): Promise<void> {
     case 2: await vscode.commands.executeCommand('uconnect.buildGame'); break;
     case 3: await vscode.commands.executeCommand('uconnect.buildEngineIndex'); break;
     case 4: await vscode.commands.executeCommand('uconnect.regenerateGeneratedHeaders'); break;
-    case 5: launchProjectEditor(ctx); break;
+    case 5: void launchProjectEditor(ctx); break;
   }
 }

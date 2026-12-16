@@ -181,6 +181,17 @@
         "command": "uconnect.selectColorScheme",
         "title": "UConnect: Select Editor Color Scheme",
         "category": "UConnect"
+      },
+      {
+        "command": "uconnect.buildBusy",
+        "title": "UConnect: Build in Progress",
+        "category": "UConnect"
+      },
+      {
+        "command": "uconnect.addClass",
+        "title": "UConnect: Add C++ Class to Project",
+        "category": "UConnect",
+        "icon": "$(add)"
       }
     ],
     "configuration": [
@@ -400,15 +411,23 @@
       "editor/title": [
         {
           "command": "uconnect.buildMenu",
-          "group": "navigation"
+          "group": "navigation",
+          "when": "!uconnect.isBuilding"
         },
         {
           "command": "uconnect.buildEditor",
-          "group": "navigation"
+          "group": "navigation",
+          "when": "!uconnect.isBuilding"
         },
         {
           "command": "uconnect.buildAndLaunchEditor",
-          "group": "navigation"
+          "group": "navigation",
+          "when": "!uconnect.isBuilding"
+        },
+        {
+          "command": "uconnect.buildBusy",
+          "group": "navigation",
+          "when": "uconnect.isBuilding"
         }
       ]
     }
