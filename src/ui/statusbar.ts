@@ -12,10 +12,10 @@ export class UConnectStatusBar {
   private readonly item: vscode.StatusBarItem;
 
   constructor(private readonly hub: StatusHub) {
-    // Bottom-right status item, next to the Problems error/warning counts.
-    // Priority tunes ordering within the right-aligned group — nudge this
-    // constant if it needs to sit further left/right of the Problems item.
-    this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+    // Bottom-left status item, immediately right of the Problems
+    // error/warning counts (built-in 'status.problems' = LEFT, priority 50;
+    // higher priority sits further left, so 49 lands us right beside it).
+    this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
     this.item.name = 'UConnect';
     this.item.command = 'uconnect.showQuickPick';
     this.item.show();

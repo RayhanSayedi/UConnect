@@ -21,6 +21,7 @@ import { applyEditorColorScheme } from './theme/editorColors';
 import { registerCommands } from './ui/commands';
 import { UhtService } from './unreal/uhtRunner';
 import { ClassWizard } from './ui/classWizard';
+import { registerQuickFix } from './unreal/quickFix';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
 import { probeToolVersion } from './clangd/discovery';
 import {
@@ -307,6 +308,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // suppressed by the languageclient middleware — everything lives here.
     clangdManager.onWorkDoneProgress((p) => {
       const pct = p.percentage !== undefined ? ` ${Math.round(p.percentage)}%` : '';
+      const eta = p.etaMs !== undefined && p.etaMs > 0 && p.etaMs < 3600000
+        ? ` · ~${Math.max(1, Math.ceil(p.etaMs / 1000))}s left` : '';
       const title = (p.title ?? 'clangd').toLowerCase();
       if (p.kind === 'end') {
         hub.remove('clangd-progress');
@@ -317,8 +320,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           id: 'clangd-progress',
           source: 'clangd',
           severity: 'busy',
-          text: `${title}${pct}${msg}`.slice(0, 120),
-          detail: [p.title, p.message, p.percentage !== undefined ? `${Math.round(p.percentage)}%` : ''].filter(Boolean).join('\n'),
+          text: `${title}${pct}${eta}${msg}`.slice(0, 120),
+          detail: [p.title, p.message, p.percentage !== undefined ? `${Math.round(p.percentage)}%` : '',
+            p.etaMs ? `ETA ~${Math.ceil(p.etaMs / 1000)}s` : ''].filter(Boolean).join('\n'),
         });
       }
       refreshAll();
@@ -617,6 +621,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
+  // Quick fixes for unknown type names: "Add #include" (via clangd index)
+  // and "Add forward declaration" (reconstructed from the defining header).
+  context.subscriptions.push(
+    registerQuickFix(
+      () => clangdManager.getState().client,
+      () => snapshot as never,
+    ),
+  );
+
   // Add C++ Class wizard — generates real UE classes via the engine's own
   // templates. Triggered from the dashboard Source tree context menu or
   // the command palette (optional dir arg = target folder).
@@ -628,6 +641,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // watcher so regeneration starts without waiting for an edit.
       uhtService.onHeaderChanged(headerPath);
       clangdManager.notifyFileChanges([headerPath, cppPath]);
+      // Refresh the dashboard Source tree so the new files appear.
+      dashboard.refreshSource();
     },
   });
   context.subscriptions.push(
@@ -636,7 +651,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const dir = typeof dirPath === 'string' && dirPath
         ? dirPath
         : snap?.project ? path.join(snap.project.projectDir, 'Source') : '';
-      void classWizard.addClassAtDir(dir);
+      void classWizard.show(dir);
     }),
   );
 

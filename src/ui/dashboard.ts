@@ -44,6 +44,13 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
     if (this.pendingState) this.push(this.pendingState);
   }
 
+  /** Tell the webview to drop cached Source listings and re-render. */
+  refreshSource(): void {
+    try {
+      this.view?.webview.postMessage({ type: 'source:refresh' });
+    } catch { /* panel gone */ }
+  }
+
   /** Push fresh state to the webview (called on every UI refresh). */
   push(state: ViewState): void {
     this.pendingState = state;
@@ -88,8 +95,8 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
         }
         return;
       }
-      if (msg?.type === 'source:menu') {
-        await this.sourceMenu(String(msg.path ?? ''), String(msg.kind ?? ''));
+      if (msg?.type === 'source:action') {
+        await this.sourceAction(String(msg.action ?? ''), String(msg.path ?? ''), String(msg.kind ?? ''));
         return;
       }
     } catch (e) {
@@ -97,37 +104,16 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  /** Right-click context menu for Source tree nodes. */
-  private async sourceMenu(path: string, kind: string): Promise<void> {
+  /** Source tree context-menu actions (dispatched from the in-webview menu). */
+  private async sourceAction(action: string, path: string, kind: string): Promise<void> {
     const uri = vscode.Uri.file(path);
     const isDir = kind === 'dir';
-    interface Item extends vscode.QuickPickItem { id: string }
-    const items: Item[] = [];
-    if (isDir) {
-      items.push(
-        { id: 'add-class', label: '$(add) Add Class…', description: 'UE class (wizard)' },
-        { id: 'new-file', label: '$(new-file) New File…' },
-        { id: 'new-folder', label: '$(new-folder) New Folder…' },
-        { id: 'sep1', label: '', kind: vscode.QuickPickItemKind.Separator } as unknown as Item,
-        { id: 'reveal', label: '$(folder-opened) Reveal in File Explorer' },
-        { id: 'refresh', label: '$(refresh) Refresh' },
-      );
-    } else {
-      items.push(
-        { id: 'open', label: '$(go-to-file) Open', description: path },
-        { id: 'open-side', label: '$(split-horizontal) Open to the Side' },
-        { id: 'sep1', label: '', kind: vscode.QuickPickItemKind.Separator } as unknown as Item,
-        { id: 'reveal', label: '$(folder-opened) Reveal in File Explorer' },
-        { id: 'copy-path', label: '$(copy) Copy Path' },
-        { id: 'sep2', label: '', kind: vscode.QuickPickItemKind.Separator } as unknown as Item,
-        { id: 'rename', label: '$(edit) Rename…' },
-        { id: 'delete', label: '$(trash) Delete', description: 'Move to trash' },
-      );
-    }
-    const pick = await vscode.window.showQuickPick(items, { placeHolder: path });
-    if (!pick) return;
-    switch (pick.id) {
+    const refresh = () => this.view?.webview.postMessage({ type: 'source:refresh' });
+    const validName = (v: string) => (!v.trim() ? 'Name required' : /[\\/]/.test(v) ? 'No path separators' : undefined);
+
+    switch (action) {
       case 'add-class':
+        if (!isDir) return;
         await vscode.commands.executeCommand('uconnect.addClass', path);
         return;
       case 'open': {
@@ -144,37 +130,40 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
         await vscode.commands.executeCommand('revealFileInOS', uri);
         return;
       case 'refresh':
-        this.view?.webview.postMessage({ type: 'source:refresh' });
+        refresh();
         return;
       case 'copy-path':
         await vscode.env.clipboard.writeText(path);
         return;
       case 'new-file':
       case 'new-folder': {
-        const isFile = pick.id === 'new-file';
+        if (!isDir) return;
+        const isFile = action === 'new-file';
         const name = await vscode.window.showInputBox({
           prompt: isFile ? 'File name' : 'Folder name',
           placeHolder: isFile ? 'MyClass.h' : 'SubFolder',
-          validateInput: (v) => (!v.trim() ? 'Name required' : /[\\/]/.test(v) ? 'No path separators' : undefined),
+          validateInput: validName,
         });
         if (!name) return;
         const target = vscode.Uri.joinPath(uri, name.trim());
         if (isFile) await vscode.workspace.fs.writeFile(target, new Uint8Array(0));
         else await vscode.workspace.fs.createDirectory(target);
-        const doc = isFile ? await vscode.workspace.openTextDocument(target) : undefined;
-        if (doc) await vscode.window.showTextDocument(doc, { preview: false });
-        this.view?.webview.postMessage({ type: 'source:refresh' });
+        if (isFile) {
+          const doc = await vscode.workspace.openTextDocument(target);
+          await vscode.window.showTextDocument(doc, { preview: false });
+        }
+        refresh();
         return;
       }
       case 'rename': {
+        const base = path.split(/[\\/]/).pop() ?? '';
         const name = await vscode.window.showInputBox({
-          prompt: 'New name', value: path.split(/[\\/]/).pop(),
-          validateInput: (v) => (!v.trim() ? 'Name required' : /[\\/]/.test(v) ? 'No path separators' : undefined),
+          prompt: 'New name', value: base, validateInput: validName,
         });
-        if (!name || name.trim() === path.split(/[\\/]/).pop()) return;
+        if (!name || name.trim() === base) return;
         const target = vscode.Uri.joinPath(vscode.Uri.file(path.split(/[\\/]/).slice(0, -1).join('/')), name.trim());
         await vscode.workspace.fs.rename(uri, target);
-        this.view?.webview.postMessage({ type: 'source:refresh' });
+        refresh();
         return;
       }
       case 'delete': {
@@ -182,7 +171,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
           `Delete '${path.split(/[\\/]/).pop()}'?`, { modal: true }, 'Move to Trash');
         if (yes !== 'Move to Trash') return;
         await vscode.workspace.fs.delete(uri, { recursive: true, useTrash: true });
-        this.view?.webview.postMessage({ type: 'source:refresh' });
+        refresh();
         return;
       }
     }
@@ -354,6 +343,11 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-btn .codicon { flex: none; }
   .uc-spin { animation: uc-rot .9s linear infinite; display: inline-block; }
   @keyframes uc-rot { to { transform: rotate(360deg); } }
+  .uc-ctx { position: fixed; z-index: 9999; min-width: 210px; max-width: 340px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, rgba(128,128,128,.4)); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.35); padding: 4px; font-size: 12px; }
+  .uc-ctx-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; color: inherit; padding: 5px 10px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 12px; }
+  .uc-ctx-item:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, var(--vscode-foreground)); }
+  .uc-ctx-item .uc-ctx-desc { margin-left: auto; color: var(--vscode-descriptionForeground); font-size: 10.5px; padding-left: 14px; }
+  .uc-ctx-sep { height: 1px; background: var(--vscode-menu-separatorBackground, rgba(128,128,128,.3)); margin: 4px 6px; }
 </style>
 </head>
 <body>
@@ -479,9 +473,11 @@ function render() {
   const idx = s.index;
   const cp = s.clangdProgress;
   const cpActive = cp && (cp.title || '').toLowerCase().includes('index');
+  const cpEta = cp && cp.etaMs !== undefined && cp.etaMs > 0 && cp.etaMs < 3600000
+    ? ' ~' + Math.max(1, Math.ceil(cp.etaMs / 1000)) + 's' : '';
   const idxVal = idx
     ? (cpActive && cp.percentage !== undefined
-        ? 'indexing ' + Math.round(cp.percentage) + '%'
+        ? 'indexing ' + Math.round(cp.percentage) + '%' + cpEta
         : idx.indexing ? 'indexing… ' + idx.fileCount : idx.fileCount + ' shards')
     : '—';
   const idxTip = [
@@ -723,14 +719,70 @@ document.addEventListener('click', (ev) => {
   renderSourceTree();
 });
 
-// Right-click on a Source tree node → native QuickPick menu (Add Class on
-// folders is the top entry, mirroring the editor's context menu).
+// ── Source tree context menu (in-webview, anchored at the cursor) ──
+
+let ctxMenuEl = null;
+function closeCtxMenu() { if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; } }
+
+function ctxItem(label, desc, action, path, kind) {
+  const b = document.createElement('button');
+  b.className = 'uc-ctx-item';
+  b.innerHTML = '<span>' + esc(label) + '</span>' + (desc ? '<span class="uc-ctx-desc">' + esc(desc) + '</span>' : '');
+  b.addEventListener('click', () => {
+    closeCtxMenu();
+    vscode.postMessage({ type: 'source:action', action, path, kind });
+  });
+  return b;
+}
+
+function ctxSep() {
+  const d = document.createElement('div');
+  d.className = 'uc-ctx-sep';
+  return d;
+}
+
+function showCtxMenu(x, y, path, kind) {
+  closeCtxMenu();
+  const isDir = kind === 'dir';
+  const menu = document.createElement('div');
+  menu.className = 'uc-ctx';
+  if (isDir) {
+    menu.appendChild(ctxItem('Add Class…', 'UE class wizard', 'add-class', path, kind));
+    menu.appendChild(ctxSep());
+    menu.appendChild(ctxItem('New File…', '', 'new-file', path, kind));
+    menu.appendChild(ctxItem('New Folder…', '', 'new-folder', path, kind));
+    menu.appendChild(ctxSep());
+    menu.appendChild(ctxItem('Reveal in File Explorer', '', 'reveal', path, kind));
+    menu.appendChild(ctxItem('Refresh', '', 'refresh', path, kind));
+  } else {
+    menu.appendChild(ctxItem('Open', '', 'open', path, kind));
+    menu.appendChild(ctxItem('Open to the Side', '', 'open-side', path, kind));
+    menu.appendChild(ctxSep());
+    menu.appendChild(ctxItem('Reveal in File Explorer', '', 'reveal', path, kind));
+    menu.appendChild(ctxItem('Copy Path', '', 'copy-path', path, kind));
+    menu.appendChild(ctxSep());
+    menu.appendChild(ctxItem('Rename…', '', 'rename', path, kind));
+    menu.appendChild(ctxItem('Delete', 'move to trash', 'delete', path, kind));
+  }
+  document.body.appendChild(menu);
+  // Clamp inside the webview viewport.
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, window.innerWidth - r.width - 8) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - r.height - 8) + 'px';
+  ctxMenuEl = menu;
+}
+
 document.addEventListener('contextmenu', (ev) => {
   const node = ev.target.closest('.uc-node');
   if (!node || !node.dataset.path) return;
   ev.preventDefault();
-  vscode.postMessage({ type: 'source:menu', path: node.dataset.path, kind: node.dataset.kind });
+  showCtxMenu(ev.clientX, ev.clientY, node.dataset.path, node.dataset.kind);
 });
+document.addEventListener('mousedown', (ev) => {
+  if (ctxMenuEl && !ctxMenuEl.contains(ev.target)) closeCtxMenu();
+});
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeCtxMenu(); });
+window.addEventListener('blur', closeCtxMenu);
 
 // ── Section resize grips ───────────────────────────────────────────
 

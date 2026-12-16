@@ -244,15 +244,26 @@ export function calculateSourcePaths(inPath: string, module: ProjectModule): { h
   return { headerDir, sourceDir };
 }
 
-/** Port of GetIncludePathForFile — "Public|Private|<root>/<path>.h" → "<path>.h" (extension kept). */
-function includePathForFile(headerPath: string, module: ProjectModule): string {
+/**
+ * Port of GetIncludePathForFile, corrected for flat module layouts.
+ * UBT include roots per module: <Module>/Public, <Module>/Classes,
+ * <Module>/Private (module-private), and the game/plugin Source root —
+ * so "<Module>/<path>.h" always resolves, while "<path>.h" only resolves
+ * under Public/Private/Classes. UE's own algorithm assumes the
+ * Public/Private/Classes layout and produces unresolvable includes for
+ * headers elsewhere in the module tree.
+ */
+export function includePathForFile(headerPath: string, module: ProjectModule): string {
   const withExt = path.resolve(headerPath).replace(/\.[^.]+$/, '.h').replace(/\\/g, '/');
   const root = path.resolve(module.sourcePath).replace(/\\/g, '/') + '/';
-  const pub = root + 'Public/';
-  const priv = root + 'Private/';
-  if (withExt.startsWith(pub)) return withExt.slice(pub.length);
-  if (withExt.startsWith(priv)) return withExt.slice(priv.length);
-  return withExt.slice(root.length);
+  const rel = withExt.startsWith(root) ? withExt.slice(root.length) : withExt;
+  const segs = rel.split('/');
+  if (segs.length > 1 && (segs[0] === 'Public' || segs[0] === 'Private' || segs[0] === 'Classes')) {
+    return segs.slice(1).join('/');
+  }
+  // Flat layout (or module root): qualify with the module name so the
+  // include resolves via the game Source include root.
+  return `${module.name}/${rel}`;
 }
 
 // ── Old-style PCH detection (port of IsUsingOldStylePch) ───────────

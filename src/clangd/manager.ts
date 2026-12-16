@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import path from 'path';
-import { LanguageClient, LanguageClientOptions, ServerOptions, NotificationType } from 'vscode-languageclient/node';
+import { LanguageClient, LanguageClientOptions, ServerOptions, NotificationType, WorkDoneProgress } from 'vscode-languageclient/node';
 import { ClangdInfo, CompDbInfo, EngineInfo } from '../core/types';
 import { UConnectConfig } from '../core/config';
 import { Logger } from '../core/logger';
@@ -28,6 +28,8 @@ export interface ClangdWorkProgress {
   title?: string;
   message?: string;
   percentage?: number;
+  /** Estimated ms remaining, derived from percentage samples. */
+  etaMs?: number;
   kind: 'begin' | 'report' | 'end';
 }
 
@@ -51,6 +53,7 @@ export class ClangdManager {
   private readonly listeners = new Set<() => void>();
   private readonly progressListeners = new Set<(p: ClangdWorkProgress) => void>();
   private readonly activeProgress = new Map<string | number, { title?: string; message?: string; percentage?: number }>();
+  private readonly progressSamples = new Map<string | number, { at: number; pct: number }[]>();
   private lastProgressToken: string | number | null = null;
 
   constructor(private readonly context: vscode.ExtensionContext) {
@@ -85,10 +88,23 @@ export class ClangdManager {
   }
 
   /** Most recently updated active progress entry, or null when idle. */
-  getWorkProgress(): { title?: string; message?: string; percentage?: number; kind: string } | null {
+  getWorkProgress(): { title?: string; message?: string; percentage?: number; kind: string; etaMs?: number } | null {
     if (this.lastProgressToken === null) return null;
     const v = this.activeProgress.get(this.lastProgressToken);
-    return v ? { ...v, kind: 'report' } : null;
+    if (!v) return null;
+    // ETA from percentage samples: elapsed * remaining / done.
+    let etaMs: number | undefined;
+    const pct = v.percentage;
+    if (pct !== undefined && pct > 2 && pct < 100) {
+      const samples = this.progressSamples.get(this.lastProgressToken) ?? [];
+      const first = samples[0];
+      const last = samples[samples.length - 1];
+      if (first && last && last.pct > first.pct) {
+        const rate = (last.pct - first.pct) / Math.max(1, last.at - first.at); // pct per ms
+        if (rate > 0) etaMs = Math.round((100 - pct) / rate);
+      }
+    }
+    return { ...v, kind: 'report', etaMs };
   }
 
   /** Append a UConnect-authored line to the "UConnect clangd" output channel. */
@@ -218,6 +234,7 @@ export class ClangdManager {
           this.lastProgressToken = token;
           if (p.kind === 'end') {
             this.activeProgress.delete(token);
+            this.progressSamples.delete(token);
             if (this.lastProgressToken === token) this.lastProgressToken = null;
           } else {
             const prev = this.activeProgress.get(token) ?? {};
@@ -229,6 +246,28 @@ export class ClangdManager {
           }
           const kind = (p.kind === 'begin' ? 'begin' : p.kind === 'end' ? 'end' : 'report') as ClangdWorkProgress['kind'];
           const snap = this.activeProgress.get(token);
+          if (kind !== 'end') {
+            this.outputChannel.appendLine(
+              `UConnect: clangd progress [${kind}] token=${String(token)} title=${p.title ?? snap?.title ?? ''} ` +
+              `message=${p.message ?? snap?.message ?? ''} pct=${p.percentage ?? snap?.percentage ?? 'n/a'}`);
+          }
+          if (p.percentage !== undefined) {
+            const samples = this.progressSamples.get(token) ?? [];
+            samples.push({ at: Date.now(), pct: p.percentage });
+            if (samples.length > 50) samples.shift();
+            this.progressSamples.set(token, samples);
+          }
+          let etaMs: number | undefined;
+          const effPct = p.percentage ?? snap?.percentage;
+          if (effPct !== undefined && effPct > 2 && effPct < 100) {
+            const samples = this.progressSamples.get(token) ?? [];
+            const first = samples[0];
+            const last = samples[samples.length - 1];
+            if (first && last && last.pct > first.pct) {
+              const rate = (last.pct - first.pct) / Math.max(1, last.at - first.at);
+              if (rate > 0) etaMs = Math.round((100 - effPct) / rate);
+            }
+          }
           for (const l of this.progressListeners) {
             try {
               l({
@@ -237,6 +276,7 @@ export class ClangdManager {
                 title: p.title ?? snap?.title,
                 message: p.message ?? snap?.message,
                 percentage: p.percentage ?? snap?.percentage,
+                etaMs,
               });
             } catch { /* ignore */ }
           }
@@ -245,6 +285,11 @@ export class ClangdManager {
     };
 
     const client = new LanguageClient('uconnect-clangd', 'UConnect clangd', serverOptions, clientOptions);
+    // The handleWorkDoneProgress middleware only runs for tokens registered
+    // via onProgress — clangd reports background indexing under this fixed
+    // token. Registering a no-op handler routes it through our middleware,
+    // which forwards it to the Hub and suppresses VS Code's popup.
+    client.onProgress(WorkDoneProgress.type, 'backgroundIndexProgress', () => { /* handled by middleware */ });
     // UClangd advertises UE capabilities via a custom notification after init.
     client.onNotification(UclangdServerInfoNotification, (info) => {
       this.uclangdInfo = info;
