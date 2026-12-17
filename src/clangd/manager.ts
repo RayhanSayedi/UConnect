@@ -366,7 +366,8 @@ export class ClangdManager {
         // (typing `,`/`)`), rewrite the call's <tpl>(params) tail to the
         // selected overload, preserving already-typed arguments.
         provideSignatureHelp: async (document, position, context, token, next) => {
-          const help = await next(document, position, context, token);
+          let help = await next(document, position, context, token);
+          help = OverloadSwitcher.maybeKeepAlive(document, position, context, help);
           this.overloadSwitcher.handle(document, position, context, help);
           return help;
         },

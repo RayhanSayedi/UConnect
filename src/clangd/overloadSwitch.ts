@@ -21,6 +21,35 @@ export class OverloadSwitcher {
   constructor(private readonly log: (msg: string) => void) {}
 
   /**
+   * While typing template args (`Cast<APlayerController, |>`), the call is
+   * momentarily ill-formed and the server returns no signatures, which
+   * would close the popup. Keep the previous help alive in that case so
+   * overload arrowing survives — the next retrigger rewrites the call.
+   */
+  static maybeKeepAlive(
+      document: vscode.TextDocument, position: vscode.Position,
+      context: vscode.SignatureHelpContext,
+      help: vscode.SignatureHelp | null | undefined
+  ): vscode.SignatureHelp | null | undefined {
+    if (help && help.signatures.length > 0)
+      return help;
+    const prev = context.activeSignatureHelp;
+    if (!prev || prev.signatures.length === 0)
+      return help;
+    const span = findCallSpan(document, position);
+    if (!span || findTemplateCallParen(
+            document.getText(), document.offsetAt(position),
+            Math.max(0, document.offsetAt(position) - 20000)) < 0)
+      return help;
+    // Only keep the popup when it belongs to this call.
+    const idx = prev.activeSignature ?? 0;
+    const tail = parseTail(prev.signatures[idx]?.label ?? '');
+    if (tail?.name && lastSegment(tail.name) !== span.funcName)
+      return help;
+    return prev;
+  }
+
+  /**
    * Called from the provideSignatureHelp middleware after next(). Returns
    * the help unchanged; rewriting happens asynchronously.
    */
@@ -303,14 +332,22 @@ function findCallSpan(document: vscode.TextDocument,
   const posOff = document.offsetAt(position);
   const start = Math.max(0, posOff - 20000);
 
-  // Backward scan for the innermost unmatched '('.
-  let depth = 0, open = -1;
-  for (let i = posOff - 1; i >= start; --i) {
-    const c = text[i];
-    if (c === ')') ++depth;
-    else if (c === '(') {
-      if (depth === 0) { open = i; break; }
-      --depth;
+  // When the caret sits inside a `Name<...>` template-arg list, the call's
+  // '(' is *ahead* of the cursor — the backward paren scan can't see it.
+  // Try locating the call through the enclosing angle brackets first
+  // (mirrors the server-side signature-help offset relocation).
+  let open = findTemplateCallParen(text, posOff, start);
+
+  // Otherwise: backward scan for the innermost unmatched '('.
+  if (open < 0) {
+    let depth = 0;
+    for (let i = posOff - 1; i >= start; --i) {
+      const c = text.charAt(i);
+      if (c === ')') ++depth;
+      else if (c === '(') {
+        if (depth === 0) { open = i; break; }
+        --depth;
+      }
     }
   }
   if (open < 0)
@@ -344,4 +381,53 @@ function findCallSpan(document: vscode.TextDocument,
   const funcName = seg.replace(/[^A-Za-z0-9_~]/g, '');
 
   return { openParen: open, regionStart, regionEnd: close + 1, funcName };
+}
+
+/** Match the '>' for the '<' at `open`, skipping strings/chars. */
+function matchAngle(text: string, open: number): number {
+  let depth = 1;
+  for (let i = open + 1; i < text.length; ++i) {
+    const c = text.charAt(i);
+    if (c === '"' || c === "'") {
+      const q = c;
+      for (++i; i < text.length && text.charAt(i) !== q; ++i)
+        if (text.charAt(i) === '\\') ++i;
+      continue;
+    }
+    if (c === '<') ++depth;
+    else if (c === '>' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * Locate the '(' of a call whose template-argument list encloses `pos`:
+ * `Name<...here...>(`. Returns the paren offset, or -1. Mirrors the
+ * server-side relocation in clangd's signatureHelp().
+ */
+function findTemplateCallParen(text: string, pos: number,
+                               start: number): number {
+  const opens: number[] = [];
+  let depth = 0;
+  for (let i = pos - 1; i >= start; --i) {
+    const c = text.charAt(i);
+    if (c === '(' || c === ')' || c === ';' || c === '{' || c === '}' ||
+        c === '=')
+      break;
+    if (c === '>') ++depth;
+    else if (c === '<') {
+      if (depth > 0) --depth;
+      else opens.push(i);
+    }
+  }
+  for (const open of opens) {
+    const close = matchAngle(text, open);
+    if (close < 0)
+      continue;
+    let k = close + 1;
+    while (k < text.length && /\s/.test(text.charAt(k))) ++k;
+    if (text.charAt(k) === '(')
+      return k;
+  }
+  return -1;
 }
