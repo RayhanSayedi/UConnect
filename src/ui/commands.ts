@@ -38,7 +38,7 @@ export interface CommandContext {
   ubtRunner: UbtRunner;
   buildOutput: vscode.OutputChannel;
   setLastBuildResult: (s: string | null) => void;
-  setIsBuilding: (b: boolean) => void;
+  setIsBuilding: (b: boolean, target?: string) => void;
   buildDiagnostics: BuildDiagnostics;
   addBuildHistory: (entry: BuildHistoryEntry) => void;
   extensionContext: vscode.ExtensionContext;
@@ -494,13 +494,15 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game', actionId?:
     return false;
   }
 
-  ctx.setIsBuilding(true);
+  ctx.setIsBuilding(true, target.name);
   if (actionId) ctx.setActionBusy?.(actionId, true);
   ctx.buildDiagnostics.clear();
   try {
     const result = await vscode.window.withProgress(
       {
-        location: vscode.ProgressLocation.Window,
+        // Notification (not Window) so build progress doesn't spawn a
+        // separate status-bar item — the Hub already reports it.
+        location: vscode.ProgressLocation.Notification,
         title: `UConnect: building ${target.name}…`,
         cancellable: true,
       },
@@ -534,7 +536,10 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game', actionId?:
       const st = ctx.clangdManager.getState();
       const snapNow = ctx.getSnapshot();
       if (snapNow?.clangd && (st.state === 'running' || st.state === 'error')) {
-        vscode.window.setStatusBarMessage('UConnect: restarting clangd to pick up generated headers…', 4000);
+        ctx.hub.event('clangd-restart', 'Restarting clangd', {
+          severity: 'busy',
+          detail: 'to pick up generated headers',
+        });
         void ctx.clangdManager.restart({
           clangd: snapNow.clangd,
           config: getConfig(),

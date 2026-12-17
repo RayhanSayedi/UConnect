@@ -12,6 +12,8 @@ export interface ViewState {
   /** Capabilities advertised by UClangd via uclangd/serverInfo. */
   uclangdInfo?: UclangdServerInfo | null;
   isBuilding: boolean;
+  /** Name of the UBT target currently building (for the Hub headline). */
+  buildingTarget?: string | null;
   lastBuildResult: string | null;
   index: IndexStatus | null;
   buildHistory: BuildHistoryEntry[];

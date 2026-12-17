@@ -557,17 +557,13 @@ export function resolveBaseClassInclude(engineRoot: string, projectDir: string, 
 
   const roots: Array<{ dir: string; strip: (p: string) => string | null }> = [];
 
-  // Project modules: strip through Public/ / Private/ / Classes/ when present,
-  // else relative to the module dir.
-  const sourceDir = path.join(projectDir, 'Source');
+  // Project modules: same spelling includePathForFile produces — Public/
+  // Private/Classes headers strip that segment, flat-layout headers get
+  // the module-name prefix (resolves via the game Source include root).
   for (const mod of listProjectModules(projectDir)) {
     roots.push({
       dir: mod.sourcePath,
-      strip: (p) => {
-        const rel = path.relative(mod.sourcePath, p).replace(/\\/g, '/');
-        const m = /^(?:Public|Private|Classes)\/(.+)$/.exec(rel);
-        return m?.[1] ?? rel;
-      },
+      strip: (p) => includePathForFile(p, mod),
     });
   }
 

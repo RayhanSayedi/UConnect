@@ -44,7 +44,9 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
     // Remember whether the dashboard was open so the next window/project
     // load can re-focus it automatically.
     view.onDidChangeVisibility(() => {
-      if (view.visible) void this.storage?.update('uconnect.dashboardWasVisible', true);
+      // Track whether the dashboard is open *now* — on next launch it
+      // re-focuses only if it was visible when the window closed.
+      void this.storage?.update('uconnect.dashboardWasVisible', view.visible);
     });
     if (this.pendingState) this.push(this.pendingState);
   }
@@ -663,7 +665,7 @@ function nodeHtml(entry) {
   const arrow = isDir
     ? '<span class="uc-arrow-slot"><span class="uc-arrow"></span></span>'
     : '<span class="uc-arrow-slot"></span>';
-  let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + (open ? ' open' : '') + (flashSet.has(entry.path) ? ' uc-flash' : '') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
+  let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + (open ? ' open' : '') + (flashSet.has(entry.path) ? ' uc-flash' : '') + (entry.path === ctxActivePath ? ' ctx-active' : '') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
     arrow +
     icon(isDir ? 'folder' : fileIcon(entry.name)) +
     '<span class="uc-node-label">' + esc(entry.name) + '</span></div>';
@@ -755,9 +757,11 @@ document.addEventListener('click', (ev) => {
 
 let ctxMenuEl = null;
 let ctxActiveNode = null;
+let ctxActivePath = null;
 function closeCtxMenu() {
   if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; }
   if (ctxActiveNode) { ctxActiveNode.classList.remove('ctx-active'); ctxActiveNode = null; }
+  ctxActivePath = null;
 }
 
 function ctxItem(label, desc, action, path, kind) {
@@ -780,13 +784,17 @@ function ctxSep() {
 function showCtxMenu(x, y, path, kind) {
   closeCtxMenu();
   // Keep the clicked element highlighted for as long as its menu is open.
+  // The path (not just the element) is tracked because tree re-renders
+  // rebuild the DOM and would drop the class from a detached node.
   const nodeEl = document.querySelector('.uc-node[data-path="' + CSS.escape(path) + '"]');
   if (nodeEl) { nodeEl.classList.add('ctx-active'); ctxActiveNode = nodeEl; }
+  ctxActivePath = path;
   const isDir = kind === 'dir';
   const menu = document.createElement('div');
   menu.className = 'uc-ctx';
   if (isDir) {
     menu.appendChild(ctxItem('Add Class…', 'UE class wizard', 'add-class', path, kind));
+    menu.appendChild(ctxItem('Refresh', '', 'refresh', path, kind));
     menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('New File…', '', 'new-file', path, kind));
     menu.appendChild(ctxItem('New Folder…', '', 'new-folder', path, kind));
@@ -796,8 +804,6 @@ function showCtxMenu(x, y, path, kind) {
     menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('Rename…', '', 'rename', path, kind));
     menu.appendChild(ctxItem('Delete', 'move to trash', 'delete', path, kind));
-    menu.appendChild(ctxSep());
-    menu.appendChild(ctxItem('Refresh', '', 'refresh', path, kind));
   } else {
     menu.appendChild(ctxItem('Open', '', 'open', path, kind));
     menu.appendChild(ctxItem('Open to the Side', '', 'open-side', path, kind));

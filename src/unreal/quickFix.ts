@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { LanguageClient } from 'vscode-languageclient/node';
-import { headerIncludePath } from './includePaths';
+import { headerIncludePath, engineHeaderFiles } from './includePaths';
 import { findModuleForPath, includePathForFile, listProjectModules } from './classGen';
 import { Logger } from '../core/logger';
 import type { EnvSnapshot } from '../core/types';
@@ -66,17 +66,15 @@ function headerNameCandidates(name: string): string[] {
   return out;
 }
 
-// Lazily-built basename -> paths indexes over project Source + engine headers.
+// Lazily-built basename -> paths index over project Source headers + the
+// engine's includable headers (Public/Classes only, via engineHeaderFiles —
+// already cached and scoped to real include dirs).
 let diskHeaderIndex: { key: string; promise: Promise<Map<string, string[]>> } | null = null;
 
 function buildDiskHeaderIndex(snap: EnvSnapshot | null): Promise<Map<string, string[]>> {
   const roots: string[] = [];
   if (snap?.project?.projectDir) roots.push(path.join(snap.project.projectDir, 'Source'));
-  if (snap?.engine?.rootPath) {
-    roots.push(path.join(snap.engine.rootPath, 'Engine', 'Source'));
-    roots.push(path.join(snap.engine.rootPath, 'Engine', 'Plugins'));
-  }
-  const key = roots.join('|');
+  const key = `${roots.join('|')}|${snap?.engine?.rootPath ?? ''}`;
   if (diskHeaderIndex?.key === key) return diskHeaderIndex.promise;
   const promise = (async () => {
     const map = new Map<string, string[]>();
@@ -86,6 +84,9 @@ function buildDiskHeaderIndex(snap: EnvSnapshot | null): Promise<Map<string, str
       arr.push(p);
       map.set(base, arr);
     };
+    // Project Source tree — small, walk fully.
+    const projectSource = snap?.project?.projectDir
+      ? path.join(snap.project.projectDir, 'Source') : '';
     const walk = async (dir: string, depth: number) => {
       if (depth > 12) return;
       let entries: fs.Dirent[];
@@ -96,15 +97,24 @@ function buildDiskHeaderIndex(snap: EnvSnapshot | null): Promise<Map<string, str
         const full = path.join(dir, e.name);
         if (e.isDirectory()) {
           if (e.name.startsWith('.') || e.name === 'Intermediate' || e.name === 'Binaries' ||
-              e.name === 'DerivedDataCache' || e.name === 'ThirdParty' || e.name === 'UHT') continue;
+              e.name === 'DerivedDataCache') continue;
           await walk(full, depth + 1);
         } else if (/\.(h|hpp|inl)$/i.test(e.name) && !e.name.endsWith('.generated.h')) {
           add(full);
         }
       }
     };
-    // Project first (most likely), engine second.
-    for (const r of roots) await walk(r, 0);
+    if (projectSource) await walk(projectSource, 0);
+    // Engine headers — engineHeaderFiles is cached and limited to
+    // Public/Classes include dirs, so this is both fast and always
+    // includable (no Private/ headers that can't be #included).
+    if (snap?.engine?.rootPath) {
+      try {
+        for (const f of engineHeaderFiles(snap.engine.rootPath, platformDir())) add(f);
+      } catch (e) {
+        log.warn('engineHeaderFiles failed', e);
+      }
+    }
     log.info(`quickfix header index built: ${map.size} basenames`);
     return map;
   })();
@@ -256,6 +266,7 @@ export function registerQuickFix(
         if (name) names.add(name);
       }
       if (names.size === 0) return actions;
+      log.info(`quickfix: unknown-type names [${[...names].join(', ')}] in ${doc.uri.fsPath}`);
 
       const text = doc.getText();
 
@@ -284,7 +295,9 @@ export function registerQuickFix(
         // headers so the quickfix still works before the Engine Index exists.
         let diskText: string | undefined;
         if (candidates.length === 0) {
+          log.info(`quickfix: index miss for ${name}, trying disk fallback`);
           const found = await locateDeclHeader(name, snap);
+          log.info(`quickfix: disk fallback for ${name} -> ${found?.path ?? 'none'}`);
           if (found) {
             diskText = found.text;
             candidates = [{
@@ -329,6 +342,7 @@ export function registerQuickFix(
 
         // ── Add forward declaration ──
         const fwd = forwardDeclFor(headerPath, name, best.containerName, diskText);
+        log.info(`quickfix: ${name} header=${headerPath} fwd=${fwd ? 'yes' : 'no'}`);
         if (fwd) {
           const nameEsc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const alreadyDeclared = new RegExp(`(^|[^\\w:])${nameEsc}\\s*;`).test(text);

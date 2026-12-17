@@ -106,6 +106,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let engineIndexProgress: { done: number; total: number; paused?: boolean } | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
+  let buildingTarget: string | null = null;
   const actionBusy = new Set<string>();
   const buildHistory: BuildHistoryEntry[] = [];
   const notifiedMissingGen = new Set<string>();
@@ -121,6 +122,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     clangdError: clangdManager.getState().lastError,
     uclangdInfo: clangdManager.getUclangdInfo(),
     isBuilding,
+    buildingTarget,
     lastBuildResult,
     index: indexMonitor.getStatus(),
     buildHistory: [...buildHistory],
@@ -233,6 +235,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: () => uhtService.dispose() });
 
   let refreshInFlight: Promise<void> | null = null;
+  let dashboardAutoShown = false;
   const refresh = async (): Promise<void> => {
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = (async () => {
@@ -265,6 +268,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         refreshAll();
         statusBar.update(getState());
         refreshInFlight = null;
+        // Re-focus the dashboard if it was open previously in this workspace.
+        // Retried on every refresh until it fires once — project detection
+        // can complete after the first snapshot.
+        if (!dashboardAutoShown && snapshot?.project &&
+            context.workspaceState.get('uconnect.dashboardWasVisible')) {
+          dashboardAutoShown = true;
+          setTimeout(() => void dashboard.show(), 600);
+        }
       }
     })();
     return refreshInFlight;
@@ -541,8 +552,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     buildOutput: ubtRunner.channel,
     setLastBuildResult: (s) => { lastBuildResult = s; refreshAll(); statusBar.update(getState()); },
     hub,
-    setIsBuilding: (b) => {
+    setIsBuilding: (b: boolean, target?: string) => {
       isBuilding = b;
+      buildingTarget = b ? (target ?? null) : null;
       void vscode.commands.executeCommand('setContext', 'uconnect.isBuilding', b);
       // A finished build may have regenerated .generated.h files — re-check
       // tracked headers so stale statuses clear (or trigger UHT if not).
@@ -678,11 +690,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try {
       await refresh();
       const snap = snapshot;
-      // If the dashboard was open previously in this workspace, bring it
-      // back into focus once a UE project is detected.
-      if (snap?.project && context.workspaceState.get('uconnect.dashboardWasVisible')) {
-        setTimeout(() => void dashboard.show(), 800);
-      }
       if (snap?.clangd && snap.compDb) {
         await clangdManager.start({
           clangd: snap.clangd,

@@ -177,8 +177,8 @@ export class UConnectStatusBar {
     out.push({
       id: 'build', source: 'build',
       severity: state.isBuilding ? 'busy' : state.lastBuildResult ? 'ok' : 'info',
-      text: state.isBuilding ? 'build running…' : `build · ${state.lastBuildResult || 'idle'}`,
-      detail: `UnrealBuildTool\nlast: ${state.lastBuildResult || 'no builds yet'}`,
+      text: state.isBuilding ? `building ${state.buildingTarget ?? ''}…`.replace('  ', ' ') : `build · ${state.lastBuildResult || 'idle'}`,
+      detail: `UnrealBuildTool\n${state.isBuilding ? `building ${state.buildingTarget ?? 'target'}\n` : ''}last: ${state.lastBuildResult || 'no builds yet'}`,
     });
 
     // Requirements needing attention
@@ -226,7 +226,8 @@ export class UConnectStatusBar {
     }
 
     if (build?.severity === 'busy') {
-      this.item.text = '$(tools) UConnect: building';
+      const t = build.text.replace(/^building\s*/, '').replace(/…$/, '');
+      this.item.text = `$(tools) UConnect: building${t ? ' ' + t : ''}`;
     } else if (eib && eib.severity === 'busy') {
       const m = /build · (\d+)(?:\/(\d+))?/.exec(eib.text);
       this.item.text = eib.text.includes('paused')
