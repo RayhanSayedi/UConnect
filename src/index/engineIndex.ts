@@ -734,6 +734,31 @@ const cfg = JSON.parse(process.argv[2]);
 function logLine(m) {
   try { fs.appendFileSync(cfg.logPath, new Date().toISOString() + ' [driver] ' + m + '\\n'); } catch (e) {}
 }
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e && e.code === 'EPERM'; }
+}
+// Single-driver lock: mkdir is atomic; the lock holds the owner pid so a
+// stale lock from a dead driver is broken automatically.
+function acquireLock() {
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.mkdirSync(cfg.lockDir);
+      fs.writeFileSync(path.join(cfg.lockDir, 'pid'), String(process.pid));
+      return true;
+    } catch (e) {
+      var owner = 0;
+      try { owner = parseInt(fs.readFileSync(path.join(cfg.lockDir, 'pid'), 'utf8'), 10); } catch (e2) {}
+      if (owner > 0 && pidAlive(owner)) return false;
+      try { fs.rmSync(cfg.lockDir, { recursive: true, force: true }); } catch (e3) {}
+    }
+  }
+  return false;
+}
+if (!acquireLock()) {
+  logLine('another driver is active (lock held); exiting');
+  process.exit(0);
+}
 function writeJson(p, o) {
   try {
     const t = p + '.tmp';
@@ -743,6 +768,7 @@ function writeJson(p, o) {
 }
 function finish(code) {
   try { fs.writeFileSync(cfg.exitCodePath, String(code)); } catch (e) {}
+  try { fs.rmSync(cfg.lockDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(code);
 }
 process.on('SIGTERM', function () { finish(143); });
@@ -876,14 +902,30 @@ function driverConfig(engine: EngineInfo, indexerPath: string, concurrency: numb
     exitCodePath: p.exitCodePath,
     progressPath: p.progressPath,
     mergeDonePath: p.mergeDonePath,
+    lockDir: path.join(p.workDir, 'driver.lock'),
   };
 }
 
-/** Spawn the detached chunk driver. Returns the driver pid. */
+/** Pid of a live driver holding driver.lock, or null. */
+function liveDriverPid(workDir: string): number | null {
+  try {
+    const pid = parseInt(fs.readFileSync(path.join(workDir, 'driver.lock', 'pid'), 'utf8').trim(), 10);
+    if (pid > 0) {
+      process.kill(pid, 0);
+      return pid;
+    }
+  } catch { /* no lock or dead owner */ }
+  return null;
+}
+
+/** Spawn the detached chunk driver. Returns the driver pid, or -1 when
+ * another live driver already holds the lock. */
 function launchEngineIndexDriver(engine: EngineInfo, indexerPath: string, concurrency: number): number {
   const p = engineIndexPaths(engine);
   fs.mkdirSync(p.workDir, { recursive: true });
   fs.mkdirSync(p.chunkDir, { recursive: true });
+  const existing = liveDriverPid(p.workDir);
+  if (existing) return -1;
   if (!fs.existsSync(p.driverPath) || fs.readFileSync(p.driverPath, 'utf8') !== DRIVER_JS) {
     fs.writeFileSync(p.driverPath, DRIVER_JS);
   }
@@ -1041,6 +1083,9 @@ export async function resumeEngineIndexBuild(
   }
   try {
     const pid = launchEngineIndexDriver(engine, indexer, st.threads);
+    if (pid < 0) {
+      return { ok: true, state: st, message: 'Engine index driver is already active — it will continue from committed chunks.' };
+    }
     const ticks = procStartTicks(pid);
     const next = touchEngineIndexBuild(engine, {
       status: 'running',
@@ -1142,6 +1187,7 @@ export function startEngineIndexBuild(
     : Math.max(1, Math.min(8, os.cpus().length, Math.floor(os.totalmem() / (6 * 1024 ** 3))));
 
   const pid = launchEngineIndexDriver(engine, indexerPath, threads);
+  if (pid < 0) throw new Error('Another engine index driver is already running for this engine.');
   const ticks = procStartTicks(pid);
   const state: EngineIndexBuildStateV2 = {
     schemaVersion: 2,
