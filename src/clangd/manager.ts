@@ -7,8 +7,6 @@ import { Logger } from '../core/logger';
 import { resolveBundledCompiler } from '../unreal/engine';
 import { engineStaticIndexFile } from '../index/engineIndex';
 import { getPlatform } from '../platform/paths';
-import { OverloadSwitcher } from './overloadSwitch';
-
 const log = new Logger('clangd.manager');
 
 /** Custom notification UClangd sends after initialize to advertise UE capabilities. */
@@ -56,68 +54,10 @@ export class ClangdManager {
   private readonly activeProgress = new Map<string | number, { title?: string; message?: string; percentage?: number }>();
   private readonly progressSamples = new Map<string | number, { at: number; pct: number }[]>();
   private lastProgressToken: string | number | null = null;
-  private sigHelpRetrigger: vscode.Disposable | null = null;
-  private sigHelpRetriggerAt = 0;
-  private readonly overloadSwitcher = new OverloadSwitcher(
-    (msg) => this.outputChannel.appendLine(`UConnect: ${msg}`));
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.outputChannel = vscode.window.createOutputChannel('UConnect clangd', { log: true });
     context.subscriptions.push(this.outputChannel);
-    // Attached to function-call snippet completions (see the
-    // provideCompletionItem middleware). Shows signature help right away,
-    // then arms a one-shot listener that re-triggers it when the caret
-    // lands inside the call's parens — e.g. after tabbing past a
-    // `<${1:T}>` template-argument placeholder.
-    context.subscriptions.push(vscode.commands.registerCommand(
-      'uconnect.signatureHelpAfterSnippet', async () => {
-        try {
-          await vscode.commands.executeCommand('editor.action.triggerParameterHints');
-        } catch { /* no provider / no call context */ }
-        this.armSignatureHelpRetrigger();
-      }));
-  }
-
-  /**
-   * One-shot retrigger for signature help: fires when the selection next
-   * lands with `(` immediately before it in call-ish context. Covers the
-   * `Name<${1:T}>(${2:args})` snippet shape, where the first tab stop is
-   * inside the template argument list and the parens are only reached on
-   * the second tab.
-   */
-  private armSignatureHelpRetrigger(): void {
-    this.sigHelpRetrigger?.dispose();
-    this.sigHelpRetriggerAt = Date.now();
-    const timer = setTimeout(() => {
-      this.sigHelpRetrigger?.dispose();
-      this.sigHelpRetrigger = null;
-    }, 30000);
-    const listener = vscode.window.onDidChangeTextEditorSelection(async (e) => {
-      // Ignore the selection change produced by the completion accept
-      // itself — the caret is still on the first placeholder.
-      if (Date.now() - this.sigHelpRetriggerAt < 300)
-        return;
-      const ed = e.textEditor;
-      const pos = ed.selection.start;
-      if (pos.line >= ed.document.lineCount)
-        return;
-      const before = ed.document.lineAt(pos.line)
-        .text.slice(0, pos.character).replace(/\s+$/, '');
-      // Caret/placeholder must start right after '(' in call-ish context
-      // (`foo(`, `a->foo(`, `Cast<AActor>(`), not control-flow `if (`.
-      if (!/[~A-Za-z_][\w:<>,\[\]*&]*\($/.test(before))
-        return;
-      this.sigHelpRetrigger?.dispose();
-      this.sigHelpRetrigger = null;
-      clearTimeout(timer);
-      try {
-        await vscode.commands.executeCommand('editor.action.triggerParameterHints');
-      } catch { /* ignore */ }
-    });
-    this.sigHelpRetrigger = new vscode.Disposable(() => {
-      listener.dispose();
-      clearTimeout(timer);
-    });
   }
 
   onStateChange(listener: () => void): vscode.Disposable {
@@ -339,37 +279,6 @@ export class ClangdManager {
               });
             } catch { /* ignore */ }
           }
-        },
-        // VS Code does not auto-trigger signature help when a completion
-        // snippet drops the caret inside parens (microsoft/vscode#164310;
-        // LSP has no mechanism — microsoft/language-server-protocol#274).
-        // Same workaround as vscode-clangd, plus a retrigger for the
-        // `Name<${1:T}>(args)` shape via uconnect.signatureHelpAfterSnippet.
-        provideCompletionItem: async (document, position, context, token, next) => {
-          const list = await next(document, position, context, token);
-          const items = Array.isArray(list) ? list : list?.items;
-          if (items) {
-            for (const item of items) {
-              const snip = item.insertText;
-              if (snip instanceof vscode.SnippetString && !item.command &&
-                  /[([{<,] ?\$\{?[01]\D/.test(snip.value))
-                item.command = {
-                  title: 'Signature help',
-                  command: 'uconnect.signatureHelpAfterSnippet',
-                };
-            }
-          }
-          return list;
-        },
-        // Live overload switching: when the user arrows to a different
-        // overload in the signature-help popup and then retriggers it
-        // (typing `,`/`)`), rewrite the call's <tpl>(params) tail to the
-        // selected overload, preserving already-typed arguments.
-        provideSignatureHelp: async (document, position, context, token, next) => {
-          let help = await next(document, position, context, token);
-          help = OverloadSwitcher.maybeKeepAlive(document, position, context, help);
-          this.overloadSwitcher.handle(document, position, context, help);
-          return help;
         },
       },
     };
