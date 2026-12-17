@@ -157,8 +157,8 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
       items.push(new PanelItem(
         'Engine Index Build', vscode.TreeItemCollapsibleState.None, { type: 'status' },
         {
-          description: `${eib.paused ? 'paused · ' : ''}${eib.done}${eib.total ? `/${eib.total}` : ''}${pct}`,
-          tooltip: 'Detached clangd-indexer build — survives VS Code restarts.',
+          description: `${eib.phase === 'merging' ? 'merging · ' : ''}${eib.paused ? 'paused · ' : ''}${eib.done}${eib.total ? `/${eib.total}` : ''}${pct}`,
+          tooltip: 'Resumable chunked clangd-indexer build — survives VS Code restarts.',
           icon: statusIcon(eib.paused ? 'warn' : 'busy'),
         },
       ));

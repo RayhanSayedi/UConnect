@@ -18,7 +18,7 @@ export interface ViewState {
   index: IndexStatus | null;
   buildHistory: BuildHistoryEntry[];
   requirements: RequirementCheck[];
-  engineIndexBuilding: { done: number; total: number; paused?: boolean } | null;
+  engineIndexBuilding: { done: number; total: number; paused?: boolean; phase?: string } | null;
   /** Latest clangd workDone progress (indexing etc.) — mirrored into the Hub. */
   clangdProgress: { title?: string; message?: string; percentage?: number; kind: string; etaMs?: number } | null;
   /** Dashboard action ids currently busy (build-editor, launch-editor, …). */

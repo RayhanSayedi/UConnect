@@ -15,11 +15,15 @@ import { IndexMonitor } from '../clangd/indexMonitor';
 import { probeToolVersion } from '../clangd/discovery';
 import {
   detectEngineIndex,
+  discardEngineIndexBuild,
   findClangdIndexer,
+  findEngineIndexTarget,
+  readEngineIndexBuild,
+  registerEngineIndex,
+  resumeEngineIndexBuild,
   startEngineIndexBuild,
   engineIndexBuildActive,
   pauseEngineIndexBuild,
-  resumeEngineIndexBuild,
   stopEngineIndexBuild,
 } from '../index/engineIndex';
 import { UbtRunner, pickTarget } from '../build/ubt';
@@ -44,8 +48,8 @@ export interface CommandContext {
   extensionContext: vscode.ExtensionContext;
   indexMonitor: IndexMonitor;
   managedIndexerDir: string;
-  setEngineIndexProgress: (p: { done: number; total: number; paused?: boolean } | null) => void;
-  getEngineIndexProgress?: () => { done: number; total: number; paused?: boolean } | null;
+  setEngineIndexProgress: (p: { done: number; total: number; paused?: boolean; phase?: string } | null) => void;
+  getEngineIndexProgress?: () => { done: number; total: number; paused?: boolean; phase?: string } | null;
   regenerateGeneratedHeaders: () => Promise<{ ran: boolean; detail: string }>;
   /** Dashboard action ids currently busy — drives button spinners. */
   setActionBusy?: (id: string, busy: boolean) => void;
@@ -218,8 +222,38 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const { snap, config } = ensured;
     const engine = snap.engine!;
     const platform = getPlatform();
+    const registryDir = ctx.extensionContext.globalStorageUri.fsPath;
 
-    if (engineIndexBuildActive(engine)) {
+    const existingState = readEngineIndexBuild(engine);
+    if (existingState && existingState.status !== 'ready') {
+      // A resumable build exists — offer Resume vs Rebuild.
+      const pct = existingState.headerCount > 0
+        ? ` (${Math.round((100 * existingState.doneHeaders) / existingState.headerCount)}% done)`
+        : '';
+      const pick = await vscode.window.showWarningMessage(
+        `An engine index build already exists${pct}.\n\n` +
+        `Status: ${existingState.status} — ${existingState.doneHeaders}/${existingState.headerCount} headers committed in ${existingState.doneChunks}/${existingState.totalChunks} chunks.\n\n` +
+        'Resume continues from the last committed chunk — it does NOT start over.',
+        { modal: true },
+        'Resume', 'Rebuild', 'Cancel',
+      );
+      if (pick === 'Cancel' || !pick) return;
+      if (pick === 'Resume') {
+        const res = await resumeEngineIndexBuild(engine, {
+          resolveIndexer: () => findClangdIndexer(
+            snap.clangd?.path ?? null, config.clangdIndexerPath, ctx.managedIndexerDir, platform,
+          ),
+        });
+        if (res.ok) {
+          vscode.window.showInformationMessage(`UConnect: ${res.message}`);
+        } else {
+          vscode.window.showErrorMessage(`UConnect: ${res.message}`);
+        }
+        return;
+      }
+      // Rebuild: discard all committed chunks and start fresh.
+      discardEngineIndexBuild(engine);
+    } else if (engineIndexBuildActive(engine)) {
       vscode.window.showInformationMessage('UConnect: an engine index build is already running — track it in the Indexing panel.');
       return;
     }
@@ -241,10 +275,11 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const existing = detectEngineIndex(engine);
     const proceed = await vscode.window.showWarningMessage(
       `Build the shared engine index for UE ${engine.version}?\n\n` +
-      'This runs clangd-indexer over ~28k engine headers — it can take HOURS on first build. ' +
-      'It runs at low priority and the result is shared by every project on this engine.\n\n' +
-      'WARNING: Stopping the build, pausing it and then shutting down or restarting the PC, ' +
-      'or a crash will discard ALL progress — the next build starts from scratch.',
+      'This runs clangd-indexer over ~28k engine headers in resumable chunks — ' +
+      'it can take HOURS on first build. It runs at low priority and the result ' +
+      'is shared by every project on this engine.\n\n' +
+      'Progress is checkpointed per chunk: pausing, VS Code restarts, PC ' +
+      'reboots and crashes all resume from the last committed chunk.',
       { modal: true },
       existing.state === 'ready' ? 'Rebuild' : 'Build',
     );
@@ -256,49 +291,83 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     log.info(`Building engine index for ${engine.rootPath} (UE ${engine.version})`);
 
     try {
-      // Detached build — survives VS Code restarts; a watcher in
-      // extension.ts tracks progress and finalizes the .idx on completion.
-      startEngineIndexBuild(engine, indexer, indexerVersion, platform, config, snap.project?.projectDir ?? null);
-      ctx.clangdManager.logLine('UConnect: engine index build started — continues across VS Code restarts; progress in the Indexing panel.');
-      log.info('Engine index build started (detached)');
-      vscode.window.showInformationMessage('UConnect: engine index build started (runs in background).');
+      registerEngineIndex(engine, registryDir);
+      // Detached chunked build — survives VS Code restarts and resumes
+      // from committed chunks; a watcher in extension.ts tracks progress.
+      startEngineIndexBuild(engine, indexer, indexerVersion, platform, config, snap.project?.projectDir ?? null, { registryDir });
+      ctx.clangdManager.logLine('UConnect: engine index build started — resumable across restarts; progress in the Indexing panel.');
+      log.info('Engine index build started (detached, chunked)');
+      vscode.window.showInformationMessage('UConnect: engine index build started (resumable, runs in background).');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       vscode.window.showErrorMessage(`UConnect: engine index build failed to start: ${msg}`);
     }
   }));
 
-  const engineForControl = () => ctx.getSnapshot()?.engine ?? null;
+  // Resolve the engine that owns an index build WITHOUT depending on the
+  // env snapshot — after a cold VS Code restart getSnapshot() is null until
+  // buildEnvSnapshot() finishes, which is what made Resume silently no-op.
+  const indexControlEngine = () =>
+    findEngineIndexTarget(ctx.getSnapshot()?.engine ?? null, ctx.extensionContext.globalStorageUri.fsPath);
+
+  const resolveIndexerForResume = (engine: EngineInfo) => {
+    const snap = ctx.getSnapshot();
+    const platform = getPlatform();
+    return findClangdIndexer(
+      snap?.clangd?.path ?? null, getConfig().clangdIndexerPath, ctx.managedIndexerDir, platform,
+    );
+  };
 
   disposables.push(vscode.commands.registerCommand('uconnect.pauseEngineIndex', async () => {
-    const engine = engineForControl();
-    if (engine && pauseEngineIndexBuild(engine)) {
-      vscode.window.setStatusBarMessage('UConnect: engine index paused', 3000);
+    const engine = indexControlEngine();
+    if (!engine) {
+      vscode.window.showWarningMessage('UConnect: no engine index build found.');
+      return;
+    }
+    const res = await pauseEngineIndexBuild(engine);
+    if (res.ok) {
+      vscode.window.setStatusBarMessage(`UConnect: ${res.message}`, 3000);
+    } else {
+      vscode.window.showWarningMessage(`UConnect: ${res.message}`);
     }
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.resumeEngineIndex', async () => {
-    const engine = engineForControl();
-    if (engine && resumeEngineIndexBuild(engine)) {
-      vscode.window.setStatusBarMessage('UConnect: engine index resumed', 3000);
+    const engine = indexControlEngine();
+    if (!engine) {
+      vscode.window.showWarningMessage('UConnect: no engine index build found.');
+      return;
+    }
+    const res = await resumeEngineIndexBuild(engine, { resolveIndexer: () => resolveIndexerForResume(engine) });
+    if (res.ok) {
+      vscode.window.setStatusBarMessage(`UConnect: ${res.message}`, 4000);
+    } else {
+      vscode.window.showErrorMessage(`UConnect: ${res.message}`);
     }
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.stopEngineIndex', async () => {
-    const engine = engineForControl();
-    if (!engine || !engineIndexBuildActive(engine)) return;
+    const engine = indexControlEngine();
+    if (!engine) {
+      vscode.window.showWarningMessage('UConnect: no engine index build found.');
+      return;
+    }
+    const st = readEngineIndexBuild(engine);
+    if (!st || st.status === 'ready') return;
     const proceed = await vscode.window.showWarningMessage(
       'Stop the engine index build?\n\n' +
-      'ALL progress will be permanently lost — the indexer cannot resume or checkpoint, ' +
-      'so the next build starts from scratch.\n\n' +
-      'Note: Pausing does NOT protect progress. A paused build that is killed by a PC ' +
-      'shutdown or restart loses everything just the same.',
+      `Committed chunks (${st.doneChunks}/${st.totalChunks}) are KEPT — Resume or Build continues where it stopped.\n\n` +
+      'Use Rebuild (Build Engine Index → Rebuild) to discard all progress.',
       { modal: true },
       'Stop Build',
     );
     if (proceed !== 'Stop Build') return;
-    stopEngineIndexBuild(engine);
-    ctx.setEngineIndexProgress(null);
+    const res = await stopEngineIndexBuild(engine);
+    if (res.ok) {
+      vscode.window.setStatusBarMessage(`UConnect: ${res.message}`, 4000);
+    } else {
+      vscode.window.showWarningMessage(`UConnect: ${res.message}`);
+    }
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.rebuildGameIndex', async () => {

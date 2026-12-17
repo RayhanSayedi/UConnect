@@ -1,8 +1,15 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { EngineInfo } from '../core/types';
+import {
+  EngineIndexBuildStateV2,
+  EngineIndexControlResult,
+  EngineIndexDriverProgress,
+  EngineIndexPathsV2,
+} from './engineIndexTypes';
 import { UConnectConfig } from '../core/config';
 import { Logger } from '../core/logger';
 import { PlatformInfo } from '../platform/paths';
@@ -28,6 +35,16 @@ export interface EngineIndexPaths {
   idxPath: string;
   tmpIdxPath: string;
   metaPath: string;
+  /** Resumable-build artifacts (schema v2). */
+  chunkDir: string;
+  planPath: string;
+  fingerprintPath: string;
+  driverPath: string;
+  exitCodePath: string;
+  progressPath: string;
+  mergeDonePath: string;
+  logPath: string;
+  statePath: string;
 }
 
 export interface EngineIndexMeta {
@@ -73,11 +90,19 @@ export function engineIndexPaths(engine: EngineInfo): EngineIndexPaths {
     dbPath: path.join(workDir, 'compile_commands.json'),
     rspPath: path.join(workDir, 'engine_index.rsp'),
     idxPath,
-    // Unique per launch but stored in build_state.json, so the detached
-    // build stays addressable across extension-host restarts. Orphans
-    // from crashed builds are cleaned by prepareEngineIndexDb.
-    tmpIdxPath: `${idxPath}.tmp-${Date.now()}`,
+    // Stable name — the merge output lands here and is renamed into place
+    // only after validation. Orphans are swept by prepareEngineIndexDb.
+    tmpIdxPath: `${idxPath}.tmp`,
     metaPath: `${idxPath}.json`,
+    chunkDir: path.join(workDir, 'chunks'),
+    planPath: path.join(workDir, 'plan.json'),
+    fingerprintPath: path.join(workDir, 'fingerprint.json'),
+    driverPath: path.join(workDir, 'driver.js'),
+    exitCodePath: path.join(workDir, 'driver.exitcode'),
+    progressPath: path.join(workDir, 'progress.json'),
+    mergeDonePath: path.join(workDir, 'merge.done'),
+    logPath: path.join(workDir, 'indexer.log'),
+    statePath: path.join(workDir, 'build_state.json'),
   };
 }
 
@@ -447,167 +472,631 @@ export function userIndexerCandidates(info: PlatformInfo): string[] {
   ];
 }
 
-const PROGRESS_RE = /\[(\d+)\/(\d+)\]/g;
+// ---------------------------------------------------------------------------
+// Resumable chunked engine-index build (schema v2)
+// ---------------------------------------------------------------------------
+//
+// Layout under <engine>/.vscode/uconnect/indexer/:
+//   compile_commands.json   full CDB (kept for reference / fresh builds)
+//   plan.json               chunk plan {chunks:[{file,headers}]}
+//   fingerprint.json        {fingerprint} of db+rsp contents
+//   chunks/chunk-NNNN/compile_commands.json  per-chunk compile DB
+//   chunks/chunk-NNNN.idx   chunk index (RIFF)
+//   chunks/chunk-NNNN.done  atomic commit marker {headers,sizeBytes}
+//   driver.js               detached Node driver (ELECTRON_RUN_AS_NODE)
+//   progress.json           driver-written progress snapshot
+//   merge.done              merge completed marker
+//   driver.exitcode         driver exit status
+//   indexer.log             clangd-indexer stderr
+//   build_state.json        control record (this file's schema v2)
+//
+// Pause = persist desiredState then SIGSTOP the driver process group.
+// Resume = SIGCONT a live stopped driver, or relaunch it — it skips every
+// chunk that already has a .done marker. A PC reboot kills the driver but
+// loses at most the in-flight chunk.
 
-export interface EngineIndexBuildState {
-  pid: number;
-  idxPath: string;
-  tmpIdxPath: string;
-  logPath: string;
-  exitCodePath: string;
-  headerCount: number;
-  threads: number;
-  indexerVersion: string | null;
-  startedAt: number;
-  /** Consecutive auto-restarts after external interruption (reboot/crash). */
-  restarts: number;
-}
-
-export interface EngineIndexProgress {
-  done: number;
-  total: number;
-  paused: boolean;
-}
-
-function shQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\''`)}'`;
-}
+const CHUNK_SIZE = 128;
+const MAX_RESTARTS = 5;
 
 function stateFilePath(workDir: string): string {
   return path.join(workDir, 'build_state.json');
 }
 
-function exitCodePath(workDir: string): string {
-  return path.join(workDir, 'indexer.exitcode');
+function writeJsonAtomic(file: string, obj: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+  fs.renameSync(tmp, file);
 }
 
-function logPath(workDir: string): string {
-  return path.join(workDir, 'indexer.log');
-}
-
-function runnerScriptPath(workDir: string): string {
-  return path.join(workDir, 'run_indexer.sh');
-}
-
-/** Read the persisted build state, or null when no build was ever started. */
-export function readEngineIndexBuild(engine: EngineInfo): EngineIndexBuildState | null {
-  const p = engineIndexPaths(engine);
+function readJsonFile<T>(file: string): T | null {
   try {
-    const st = JSON.parse(fs.readFileSync(stateFilePath(p.workDir), 'utf8')) as EngineIndexBuildState;
-    return st && typeof st.pid === 'number' ? st : null;
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
   } catch {
     return null;
   }
 }
 
-function writeEngineIndexBuild(engine: EngineInfo, st: EngineIndexBuildState): void {
-  const p = engineIndexPaths(engine);
-  fs.mkdirSync(p.workDir, { recursive: true });
-  const tmp = `${stateFilePath(p.workDir)}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(st, null, 2));
-  fs.renameSync(tmp, stateFilePath(p.workDir));
+function sha256File(file: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function clearEngineIndexBuild(engine: EngineInfo): void {
-  const p = engineIndexPaths(engine);
-  try { fs.rmSync(stateFilePath(p.workDir), { force: true }); } catch { /* ignore */ }
+function sha256Text(s: string): string {
+  return crypto.createHash('sha256').update(s).digest('hex');
 }
 
-/** True while the recorded indexer pid is alive (signal-0 probe). */
-export function engineIndexPidAlive(pid: number): boolean {
+// ---------------------------------------------------------------------------
+// Process identity (PID-reuse safety)
+// ---------------------------------------------------------------------------
+
+function linuxBootId(): string | null {
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
+    return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null;
+  } catch {
+    return null;
   }
 }
 
-/** Process state via /proc on Linux; falls back to alive/dead elsewhere. */
-function engineIndexProcState(pid: number): 'running' | 'paused' | 'dead' {
-  if (!engineIndexPidAlive(pid)) return 'dead';
+/** Field 22 (starttime, clock ticks) + state char of /proc/<pid>/stat. */
+function procStartTicks(pid: number): string | null {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    // rest[0] = state (field 3); field 22 -> index 19.
+    return rest[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 'running' | 'paused' | 'dead' for a pid, 'dead' when identity mismatches. */
+function workerProcState(st: EngineIndexBuildStateV2): 'running' | 'paused' | 'dead' {
+  const pid = st.pid;
+  if (!pid || pid <= 0) return 'dead';
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM' ? 'running' : 'dead';
+  }
+  // Identity check: same boot + same start time => same process.
+  if (st.bootId && linuxBootId() && st.bootId !== linuxBootId()) return 'dead';
+  if (st.procStartTicks) {
+    const ticks = procStartTicks(pid);
+    if (ticks !== null && ticks !== st.procStartTicks) return 'dead';
+  }
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
     if (state === 'T' || state === 't') return 'paused';
     if (state === 'Z' || state === 'X') return 'dead';
-  } catch { /* non-Linux or gone */ }
+  } catch { /* non-Linux: alive check above is all we have */ }
   return 'running';
 }
 
-function killEngineIndexGroup(pid: number, sig: NodeJS.Signals): void {
+function killWorkerGroup(pid: number, sig: NodeJS.Signals): void {
   try {
-    // Negative pid targets the whole process group (sh wrapper + indexer).
     process.kill(-pid, sig);
   } catch {
     try { process.kill(pid, sig); } catch { /* ignore */ }
   }
 }
 
-/** Pause (SIGSTOP) the detached build. Works across VS Code restarts. */
-export function pauseEngineIndexBuild(engine: EngineInfo): boolean {
-  const st = readEngineIndexBuild(engine);
-  if (!st || engineIndexProcState(st.pid) !== 'running') return false;
-  killEngineIndexGroup(st.pid, 'SIGSTOP');
-  return true;
+// ---------------------------------------------------------------------------
+// State file (schema v2)
+// ---------------------------------------------------------------------------
+
+/** Read the persisted v2 build state; null for missing/legacy/invalid. */
+export function readEngineIndexBuild(engine: EngineInfo): EngineIndexBuildStateV2 | null {
+  const p = engineIndexPaths(engine);
+  const st = readJsonFile<EngineIndexBuildStateV2>(stateFilePath(p.workDir));
+  if (!st || st.schemaVersion !== 2 || typeof st.pid !== 'number') return null;
+  return st;
 }
 
-export function resumeEngineIndexBuild(engine: EngineInfo): boolean {
-  const st = readEngineIndexBuild(engine);
-  if (!st || engineIndexProcState(st.pid) !== 'paused') return false;
-  killEngineIndexGroup(st.pid, 'SIGCONT');
-  return true;
+/** True when a legacy (pre-v2) build_state.json exists — one-time migration. */
+export function hasLegacyEngineIndexBuild(engine: EngineInfo): boolean {
+  const p = engineIndexPaths(engine);
+  const raw = readJsonFile<Record<string, unknown>>(stateFilePath(p.workDir));
+  return !!raw && raw.schemaVersion !== 2;
 }
 
-/** Stop the detached build. SIGCONT first so a paused process can die. */
-export function stopEngineIndexBuild(engine: EngineInfo): void {
-  const st = readEngineIndexBuild(engine);
-  if (!st) return;
-  if (engineIndexProcState(st.pid) === 'paused') killEngineIndexGroup(st.pid, 'SIGCONT');
-  killEngineIndexGroup(st.pid, 'SIGTERM');
-  // Clear state immediately: otherwise finalize would see a dead pid with
-  // no exit code and mistake the user-initiated stop for an interruption,
-  // triggering an auto-restart. The tmp idx is orphaned and cleaned by the
-  // next build's prepareEngineIndexDb.
-  clearEngineIndexBuild(engine);
-  try { fs.rmSync(st.tmpIdxPath, { force: true }); } catch { /* ignore */ }
+function writeEngineIndexBuild(engine: EngineInfo, st: EngineIndexBuildStateV2): void {
+  writeJsonAtomic(stateFilePath(engineIndexPaths(engine).workDir), st);
 }
 
-export function engineIndexBuildActive(engine: EngineInfo): boolean {
-  const st = readEngineIndexBuild(engine);
-  return !!st && engineIndexProcState(st.pid) !== 'dead';
-}
-
-/** Live progress parsed from the detached indexer's stderr log. */
-export function engineIndexBuildProgress(engine: EngineInfo): EngineIndexProgress | null {
+function touchEngineIndexBuild(engine: EngineInfo, patch: Partial<EngineIndexBuildStateV2>): EngineIndexBuildStateV2 | null {
   const st = readEngineIndexBuild(engine);
   if (!st) return null;
-  const procState = engineIndexProcState(st.pid);
-  if (procState === 'dead') return null;
-  let done = 0;
-  const total = st.headerCount;
+  const next = { ...st, ...patch, updatedAt: Date.now() };
+  writeEngineIndexBuild(engine, next);
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Chunk plan
+// ---------------------------------------------------------------------------
+
+interface ChunkPlanEntry {
+  /** Chunk directory name (chunk-NNNN) containing its own compile_commands.json. */
+  dir: string;
+  headers: number;
+}
+
+interface ChunkPlan {
+  schemaVersion: 1;
+  fingerprint: string;
+  chunkSize: number;
+  totalHeaders: number;
+  totalChunks: number;
+  chunks: ChunkPlanEntry[];
+}
+
+/** Ordering weight: foundational modules first so partial builds are useful. */
+function chunkRank(file: string): number {
+  const p = file.replace(/\\/g, '/');
+  if (p.includes('/Runtime/Core/')) return 0;
+  if (p.includes('/Runtime/CoreUObject/')) return 1;
+  if (p.includes('/Runtime/Engine/')) return 2;
+  if (p.includes('/Developer/')) return 3;
+  if (p.includes('/Editor/')) return 4;
+  if (p.includes('/Plugins/')) return 5;
+  if (p.includes('ThirdParty')) return 6;
+  return 7;
+}
+
+function engineIndexFingerprint(engine: EngineInfo): string | null {
+  const p = engineIndexPaths(engine);
   try {
-    const fd = fs.openSync(st.logPath, 'r');
-    try {
-      const size = fs.fstatSync(fd).size;
-      const chunk = Math.min(size, 128 * 1024);
-      const buf = Buffer.alloc(chunk);
-      fs.readSync(fd, buf, 0, chunk, size - chunk);
-      const text = buf.toString('utf8');
-      const matches = [...text.matchAll(PROGRESS_RE)];
-      const last = matches[matches.length - 1];
-      if (last) done = parseInt(last[1]!, 10);
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch { /* log unreadable — report 0 */ }
-  return { done, total, paused: procState === 'paused' };
+    return sha256Text(sha256File(p.dbPath) + '\n' + sha256File(p.rspPath));
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Launch clangd-indexer as a DETACHED process writing stdout→tmp idx and
- * stderr→log, wrapped by a shell script that records the exit code.
- * Survives VS Code restarts; the extension adopts it via the state file.
+ * Build (or reuse) the chunk plan: splits compile_commands.json into
+ * chunk-*.json files of CHUNK_SIZE TUs, ordered core-first. Reuses the
+ * existing plan+chunks when the db/rsp fingerprint is unchanged.
+ * Returns the plan, or null when the DB is missing.
+ */
+export function prepareEngineIndexChunks(engine: EngineInfo): ChunkPlan | null {
+  const p = engineIndexPaths(engine);
+  const fingerprint = engineIndexFingerprint(engine);
+  if (!fingerprint) return null;
+
+  const existingFp = readJsonFile<{ fingerprint?: string }>(p.fingerprintPath);
+  const existingPlan = readJsonFile<ChunkPlan>(p.planPath);
+  if (
+    existingFp?.fingerprint === fingerprint &&
+    existingPlan && existingPlan.fingerprint === fingerprint &&
+    fs.existsSync(p.chunkDir)
+  ) {
+    return existingPlan;
+  }
+
+  interface CdbEntry { file: string; arguments: string[]; directory: string }
+  let entries: CdbEntry[];
+  try {
+    entries = JSON.parse(fs.readFileSync(p.dbPath, 'utf8')) as CdbEntry[];
+  } catch {
+    return null;
+  }
+  entries.sort((a, b) => {
+    const ra = chunkRank(a.file); const rb = chunkRank(b.file);
+    return ra !== rb ? ra - rb : a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
+  });
+
+  // Fresh fingerprint => previous chunks are invalid; wipe them.
+  fs.rmSync(p.chunkDir, { recursive: true, force: true });
+  fs.mkdirSync(p.chunkDir, { recursive: true });
+
+  const chunks: ChunkPlanEntry[] = [];
+  for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+    const slice = entries.slice(i, i + CHUNK_SIZE);
+    // Each chunk gets its own directory with a file literally named
+    // compile_commands.json — clangd-indexer auto-detects the CDB from the
+    // positional arg's parent directory, it does NOT parse the arg as JSON.
+    const dirName = `chunk-${String(chunks.length).padStart(4, '0')}`;
+    const chunkDir = path.join(p.chunkDir, dirName);
+    fs.mkdirSync(chunkDir, { recursive: true });
+    const tmp = path.join(chunkDir, `compile_commands.json.tmp-${process.pid}`);
+    fs.writeFileSync(tmp, JSON.stringify(slice));
+    fs.renameSync(tmp, path.join(chunkDir, 'compile_commands.json'));
+    chunks.push({ dir: dirName, headers: slice.length });
+  }
+
+  const plan: ChunkPlan = {
+    schemaVersion: 1,
+    fingerprint,
+    chunkSize: CHUNK_SIZE,
+    totalHeaders: entries.length,
+    totalChunks: chunks.length,
+    chunks,
+  };
+  writeJsonAtomic(p.planPath, plan);
+  writeJsonAtomic(p.fingerprintPath, { fingerprint, chunkSize: CHUNK_SIZE, totalChunks: chunks.length, createdAt: Date.now() });
+  log.info(`Engine index chunk plan: ${entries.length} TUs -> ${chunks.length} chunks of ${CHUNK_SIZE} (${p.chunkDir})`);
+  return plan;
+}
+
+// ---------------------------------------------------------------------------
+// Detached driver (Node, via ELECTRON_RUN_AS_NODE)
+// ---------------------------------------------------------------------------
+
+const DRIVER_JS = `'use strict';
+// UConnect engine-index driver — sequential chunk builds + final merge.
+// Runs detached via ELECTRON_RUN_AS_NODE; survives VS Code restarts.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const cfg = JSON.parse(process.argv[2]);
+
+function logLine(m) {
+  try { fs.appendFileSync(cfg.logPath, new Date().toISOString() + ' [driver] ' + m + '\\n'); } catch (e) {}
+}
+function writeJson(p, o) {
+  try {
+    const t = p + '.tmp';
+    fs.writeFileSync(t, JSON.stringify(o));
+    fs.renameSync(t, p);
+  } catch (e) { logLine('writeJson ' + p + ' failed: ' + e.message); }
+}
+function finish(code) {
+  try { fs.writeFileSync(cfg.exitCodePath, String(code)); } catch (e) {}
+  process.exit(code);
+}
+process.on('SIGTERM', function () { finish(143); });
+process.on('SIGINT', function () { finish(130); });
+process.on('uncaughtException', function (e) { logLine('driver crash: ' + (e && e.stack || e)); finish(1); });
+
+function runIndexer(args, outPath) {
+  return new Promise(function (resolve) {
+    var outFd, errFd;
+    try {
+      outFd = outPath ? fs.openSync(outPath, 'w') : fs.openSync(cfg.logPath, 'a');
+      errFd = fs.openSync(cfg.logPath, 'a');
+    } catch (e) { logLine('open failed: ' + e.message); resolve(-1); return; }
+    var child;
+    try {
+      child = spawn(cfg.indexer, args, { stdio: ['ignore', outFd, errFd] });
+    } catch (e) {
+      try { fs.closeSync(outFd); fs.closeSync(errFd); } catch (e2) {}
+      logLine('spawn failed: ' + e.message);
+      resolve(-1);
+      return;
+    }
+    fs.closeSync(outFd);
+    fs.closeSync(errFd);
+    child.on('error', function (e) { logLine('indexer spawn error: ' + e.message); resolve(-1); });
+    child.on('close', function (code) { resolve(code === null ? 1 : code); });
+  });
+}
+
+function validIdx(p) {
+  try {
+    var fd = fs.openSync(p, 'r');
+    var b = Buffer.alloc(4);
+    fs.readSync(fd, b, 0, 4, 0);
+    var size = fs.fstatSync(fd).size;
+    fs.closeSync(fd);
+    return size > 1024 && b.toString('latin1') === 'RIFF';
+  } catch (e) { return false; }
+}
+
+function chunkHeaders(donePath, fallback) {
+  try {
+    var d = JSON.parse(fs.readFileSync(donePath, 'utf8'));
+    if (typeof d.headers === 'number') return d.headers;
+  } catch (e) {}
+  return fallback || 0;
+}
+
+(async function main() {
+  var plan;
+  try { plan = JSON.parse(fs.readFileSync(cfg.planPath, 'utf8')); }
+  catch (e) { logLine('cannot read plan: ' + e.message); finish(1); return; }
+  var chunks = plan.chunks || [];
+  var doneHeaders = 0, doneChunks = 0;
+
+  function progress(phase, current) {
+    writeJson(cfg.progressPath, {
+      phase: phase,
+      doneChunks: doneChunks,
+      totalChunks: chunks.length,
+      doneHeaders: doneHeaders,
+      totalHeaders: plan.totalHeaders || 0,
+      current: current || null,
+      updatedAt: Date.now(),
+    });
+  }
+
+  for (var i = 0; i < chunks.length; i++) {
+    var c = chunks[i];
+    var base = c.dir;
+    var cdb = path.join(cfg.chunkDir, c.dir, 'compile_commands.json');
+    var idxPath = path.join(cfg.chunkDir, base + '.idx');
+    var donePath = path.join(cfg.chunkDir, base + '.done');
+    if (fs.existsSync(donePath)) {
+      doneHeaders += chunkHeaders(donePath, c.headers);
+      doneChunks++;
+      continue;
+    }
+    try { fs.rmSync(idxPath, { force: true }); } catch (e) {}
+    progress('chunks', base);
+    var code = await runIndexer(
+      ['--executor=all-TUs', '--execute-concurrency=' + cfg.concurrency, cdb],
+      idxPath
+    );
+    if (code !== 0 || !validIdx(idxPath)) {
+      logLine('chunk ' + base + ' failed (exit ' + code + ')');
+      progress('chunks', base);
+      finish(code === 0 ? 1 : code);
+      return;
+    }
+    writeJson(donePath, {
+      exitCode: 0,
+      headers: c.headers || 0,
+      sizeBytes: fs.statSync(idxPath).size,
+      finishedAt: Date.now(),
+    });
+    doneHeaders += c.headers || 0;
+    doneChunks++;
+    logLine('chunk ' + base + ' done (' + doneChunks + '/' + chunks.length + ')');
+  }
+
+  progress('merge', null);
+  var mcode = await runIndexer(
+    ['--merge-chunks=' + cfg.chunkDir, '--output=' + cfg.tmpIdxPath],
+    null
+  );
+  if (mcode === 0 && validIdx(cfg.tmpIdxPath)) {
+    writeJson(cfg.mergeDonePath, { finishedAt: Date.now() });
+    progress('merge', null);
+    finish(0);
+    return;
+  }
+  logLine('merge failed (exit ' + mcode + ')');
+  progress('merge', null);
+  finish(mcode === 0 ? 1 : mcode);
+})().catch(function (e) {
+  logLine('driver error: ' + (e && e.stack || e));
+  finish(1);
+});
+`;
+
+function driverConfig(engine: EngineInfo, indexerPath: string, concurrency: number) {
+  const p = engineIndexPaths(engine);
+  return {
+    indexer: indexerPath,
+    concurrency,
+    chunkDir: p.chunkDir,
+    planPath: p.planPath,
+    tmpIdxPath: p.tmpIdxPath,
+    logPath: p.logPath,
+    exitCodePath: p.exitCodePath,
+    progressPath: p.progressPath,
+    mergeDonePath: p.mergeDonePath,
+  };
+}
+
+/** Spawn the detached chunk driver. Returns the driver pid. */
+function launchEngineIndexDriver(engine: EngineInfo, indexerPath: string, concurrency: number): number {
+  const p = engineIndexPaths(engine);
+  fs.mkdirSync(p.workDir, { recursive: true });
+  fs.mkdirSync(p.chunkDir, { recursive: true });
+  if (!fs.existsSync(p.driverPath) || fs.readFileSync(p.driverPath, 'utf8') !== DRIVER_JS) {
+    fs.writeFileSync(p.driverPath, DRIVER_JS);
+  }
+  // Clean stale merge artifacts — a fresh driver run re-does the merge.
+  try { fs.rmSync(p.mergeDonePath, { force: true }); } catch { /* ignore */ }
+  try { fs.rmSync(p.exitCodePath, { force: true }); } catch { /* ignore */ }
+
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+  const proc = spawn(process.execPath, [p.driverPath, JSON.stringify(driverConfig(engine, indexerPath, concurrency))], {
+    detached: true,
+    stdio: 'ignore',
+    env,
+  });
+  proc.unref();
+  return proc.pid!;
+}
+
+/** Count committed chunks directly from .done markers (authoritative). */
+export function engineIndexChunkProgress(engine: EngineInfo): { doneChunks: number; totalChunks: number; doneHeaders: number } | null {
+  const p = engineIndexPaths(engine);
+  const plan = readJsonFile<ChunkPlan>(p.planPath);
+  if (!plan) return null;
+  let doneChunks = 0;
+  let doneHeaders = 0;
+  try {
+    for (const name of fs.readdirSync(p.chunkDir)) {
+      if (!name.endsWith('.done')) continue;
+      doneChunks++;
+      const d = readJsonFile<{ headers?: number }>(path.join(p.chunkDir, name));
+      doneHeaders += d?.headers ?? 0;
+    }
+  } catch { /* chunkDir unreadable */ }
+  return { doneChunks, totalChunks: plan.totalChunks, doneHeaders };
+}
+
+/** Driver-written progress snapshot (progress.json). */
+export function engineIndexDriverProgress(engine: EngineInfo): EngineIndexDriverProgress | null {
+  const p = engineIndexPaths(engine);
+  return readJsonFile<EngineIndexDriverProgress>(p.progressPath);
+}
+
+// ---------------------------------------------------------------------------
+// Control API — typed results, engine resolved by caller
+// ---------------------------------------------------------------------------
+
+export function engineIndexBuildActive(engine: EngineInfo): boolean {
+  const st = readEngineIndexBuild(engine);
+  return !!st && st.status !== 'ready';
+}
+
+/** Live progress for the UI. `paused` covers paused/stopped/pausing. */
+export function engineIndexBuildProgress(engine: EngineInfo): {
+  done: number; total: number; paused: boolean; phase?: string;
+} | null {
+  const st = readEngineIndexBuild(engine);
+  if (!st || st.status === 'ready') return null;
+  const prog = engineIndexDriverProgress(engine);
+  const chunks = engineIndexChunkProgress(engine);
+  const doneHeaders = prog?.doneHeaders ?? chunks?.doneHeaders ?? st.doneHeaders;
+  const phase = prog?.phase ?? st.phase;
+  const paused = st.desiredState === 'paused'
+    || st.status === 'paused' || st.status === 'pausing' || st.status === 'stopped'
+    || st.status === 'interrupted' || st.status === 'failed';
+  return {
+    done: doneHeaders,
+    total: st.headerCount || prog?.totalHeaders || 0,
+    paused,
+    phase: phase === 'merge' ? 'merging' : phase,
+  };
+}
+
+/**
+ * Pause: persist desiredState FIRST (survives a crash/power loss in the next
+ * ~100ms), then SIGSTOP the driver process group. The driver freezes with
+ * its in-flight chunk; committed .done chunks are untouched.
+ */
+export async function pauseEngineIndexBuild(engine: EngineInfo): Promise<EngineIndexControlResult> {
+  const st = readEngineIndexBuild(engine);
+  if (!st) return { ok: false, code: 'NO_BUILD', message: 'No engine index build found for this engine.' };
+  if (st.status === 'ready') return { ok: false, code: 'READY', message: 'The engine index is already built.' };
+  if (st.desiredState === 'paused' && (st.status === 'paused' || st.status === 'pausing' || st.status === 'stopped')) {
+    return { ok: true, state: st, message: 'Engine index is already paused.' };
+  }
+
+  // Durable intent before signaling.
+  const pausing = touchEngineIndexBuild(engine, {
+    desiredState: 'paused',
+    status: 'pausing',
+    pausedAt: Date.now(),
+  });
+  if (!pausing) return { ok: false, code: 'STATE_INVALID', message: 'Build state disappeared while pausing.' };
+
+  const proc = workerProcState(pausing);
+  if (proc === 'dead') {
+    // Nothing running — chunks are safe; just record paused.
+    const s = touchEngineIndexBuild(engine, { status: 'paused' });
+    return { ok: true, state: s ?? pausing, message: 'Engine index paused (worker was not running).' };
+  }
+  if (proc === 'paused') {
+    const s = touchEngineIndexBuild(engine, { status: 'paused' });
+    return { ok: true, state: s ?? pausing, message: 'Engine index paused.' };
+  }
+  killWorkerGroup(pausing.pid, 'SIGSTOP');
+  // Confirm the group actually stopped (up to ~2s).
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    const cur = workerProcState(pausing);
+    if (cur === 'paused' || cur === 'dead') break;
+  }
+  const s = touchEngineIndexBuild(engine, { status: 'paused' });
+  return { ok: true, state: s ?? pausing, message: 'Engine index paused.' };
+}
+
+/**
+ * Resume: SIGCONT a live stopped driver; relaunch the driver when it is
+ * dead (VS Code restart with live worker, PC reboot, crash, stopped state).
+ * The driver skips every chunk with a .done marker, so resume is cheap.
+ */
+export async function resumeEngineIndexBuild(
+  engine: EngineInfo,
+  opts?: { resolveIndexer?: () => string | null; auto?: boolean },
+): Promise<EngineIndexControlResult> {
+  const st = readEngineIndexBuild(engine);
+  if (!st) return { ok: false, code: 'NO_BUILD', message: 'No engine index build found for this engine.' };
+  if (st.status === 'ready') return { ok: false, code: 'READY', message: 'The engine index is already built.' };
+
+  touchEngineIndexBuild(engine, { desiredState: 'running', pausedAt: null });
+
+  const proc = workerProcState(st);
+  if (proc === 'running') {
+    const s = touchEngineIndexBuild(engine, { status: 'running' });
+    return { ok: true, state: s ?? st, message: 'Engine index is already running.' };
+  }
+  if (proc === 'paused') {
+    killWorkerGroup(st.pid, 'SIGCONT');
+    const s = touchEngineIndexBuild(engine, { status: 'running' });
+    return { ok: true, state: s ?? st, message: 'Engine index resumed.' };
+  }
+
+  // Worker dead or identity mismatch — relaunch from committed chunks.
+  const p = engineIndexPaths(engine);
+  const plan = readJsonFile<ChunkPlan>(p.planPath);
+  if (!plan) {
+    touchEngineIndexBuild(engine, { status: 'failed', error: 'chunk plan missing' });
+    return { ok: false, code: 'STATE_INVALID', message: 'Chunk plan is missing — cannot resume. Rebuild the engine index.' };
+  }
+  if (opts?.auto && st.restarts >= MAX_RESTARTS) {
+    touchEngineIndexBuild(engine, { status: 'failed', error: 'too many restarts' });
+    return { ok: false, code: 'RESTARTS_EXHAUSTED', message: `Engine index build failed after ${MAX_RESTARTS} automatic restarts. See indexer.log.` };
+  }
+  let indexer = st.indexerPath && fs.existsSync(st.indexerPath) ? st.indexerPath : null;
+  if (!indexer) indexer = opts?.resolveIndexer?.() ?? null;
+  if (!indexer) {
+    return { ok: false, code: 'NO_INDEXER', message: 'clangd-indexer not found — cannot resume the build.' };
+  }
+  try {
+    const pid = launchEngineIndexDriver(engine, indexer, st.threads);
+    const ticks = procStartTicks(pid);
+    const next = touchEngineIndexBuild(engine, {
+      status: 'running',
+      phase: 'chunks',
+      pid,
+      procStartTicks: ticks,
+      bootId: linuxBootId(),
+      indexerPath: indexer,
+      restarts: st.restarts + 1,
+      error: null,
+    });
+    return { ok: true, state: next ?? st, message: `Engine index resumed — continuing from committed chunks.` };
+  } catch (e) {
+    return { ok: false, code: 'SPAWN_FAILED', message: `Failed to relaunch indexer: ${e instanceof Error ? e.message : e}` };
+  }
+}
+
+/**
+ * Stop: terminate the worker but KEEP committed chunks — the build stays
+ * resumable. Use Rebuild (fresh build) to discard progress.
+ */
+export async function stopEngineIndexBuild(engine: EngineInfo): Promise<EngineIndexControlResult> {
+  const st = readEngineIndexBuild(engine);
+  if (!st) return { ok: false, code: 'NO_BUILD', message: 'No engine index build found for this engine.' };
+  const proc = workerProcState(st);
+  if (proc === 'paused') killWorkerGroup(st.pid, 'SIGCONT');
+  if (proc !== 'dead') killWorkerGroup(st.pid, 'SIGTERM');
+  const s = touchEngineIndexBuild(engine, { status: 'stopped', desiredState: 'paused', pausedAt: Date.now() });
+  return { ok: true, state: s ?? st, message: 'Engine index build stopped — committed chunks were kept.' };
+}
+
+/** Discard everything: state, chunks, plan, tmp idx. Next build starts at 0. */
+export function discardEngineIndexBuild(engine: EngineInfo): void {
+  const p = engineIndexPaths(engine);
+  const st = readEngineIndexBuild(engine);
+  if (st) {
+    const proc = workerProcState(st);
+    if (proc === 'paused') killWorkerGroup(st.pid, 'SIGCONT');
+    if (proc !== 'dead') killWorkerGroup(st.pid, 'SIGTERM');
+  }
+  for (const f of [p.statePath, p.progressPath, p.exitCodePath, p.mergeDonePath, p.tmpIdxPath]) {
+    try { fs.rmSync(f, { force: true }); } catch { /* ignore */ }
+  }
+  try { fs.rmSync(p.chunkDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  try { fs.rmSync(p.planPath, { force: true }); } catch { /* ignore */ }
+  try { fs.rmSync(p.fingerprintPath, { force: true }); } catch { /* ignore */ }
+}
+
+// ---------------------------------------------------------------------------
+// Build start
+// ---------------------------------------------------------------------------
+
+/**
+ * Launch a fresh chunked engine-index build. Regenerates the compile DB +
+ * chunk plan (reusing committed chunks when the fingerprint matches),
+ * then spawns the detached driver.
  */
 export function startEngineIndexBuild(
   engine: EngineInfo,
@@ -616,14 +1105,26 @@ export function startEngineIndexBuild(
   info: PlatformInfo,
   config: UConnectConfig,
   projectDir?: string | null,
-  opts?: { autoRestart?: boolean },
-): EngineIndexBuildState {
+  opts?: { autoRestart?: boolean; registryDir?: string },
+): EngineIndexBuildStateV2 {
   const p = engineIndexPaths(engine);
-  const prev = readEngineIndexBuild(engine);
+
+  // One-time migration: a legacy monolithic build state cannot resume —
+  // its in-memory progress was never checkpointed.
+  if (hasLegacyEngineIndexBuild(engine)) {
+    log.info('Discarding legacy (pre-chunked) engine index build state — restarting with resumable chunks.');
+    try { fs.rmSync(p.statePath, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(p.tmpIdxPath, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(path.join(p.workDir, 'run_indexer.sh'), { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(path.join(p.workDir, 'run_indexer.cmd'), { force: true }); } catch { /* ignore */ }
+  }
+
   const { headerCount } = prepareEngineIndexDb(engine, info, projectDir ?? null, config.clangdStandard || 'c++20');
+  const plan = prepareEngineIndexChunks(engine);
+  if (!plan) throw new Error('Failed to build engine index chunk plan (compile DB unreadable)');
 
   fs.mkdirSync(path.dirname(p.idxPath), { recursive: true });
-  // Remove orphaned temp indexes from previous (possibly crashed) builds.
+  // Remove orphaned temp indexes from previous builds.
   try {
     for (const f of fs.readdirSync(path.dirname(p.idxPath))) {
       if (f.startsWith(`${path.basename(p.idxPath)}.tmp`)) {
@@ -631,135 +1132,210 @@ export function startEngineIndexBuild(
       }
     }
   } catch { /* ignore */ }
-  fs.rmSync(p.tmpIdxPath, { force: true });
-  fs.rmSync(exitCodePath(p.workDir), { force: true });
+  try { fs.rmSync(p.tmpIdxPath, { force: true }); } catch { /* ignore */ }
 
-  // Auto mode: all cores capped at 8, but also capped by RAM — each worker
-  // is a full clang instance needing ~3-4 GB on UE headers. On a 16 GB
-  // machine 4 workers + VS Code can OOM; ~4 GB per worker keeps headroom.
+  const prev = readEngineIndexBuild(engine);
+  // ~6 GB per worker budget — 2 workers on 16 GB, leaving headroom for
+  // VS Code + clangd + the merge stage.
   const threads = config.engineIndexThreads > 0
     ? config.engineIndexThreads
-    : Math.max(1, Math.min(8, os.cpus().length, Math.floor(os.totalmem() / (4 * 1024 ** 3))));
+    : Math.max(1, Math.min(8, os.cpus().length, Math.floor(os.totalmem() / (6 * 1024 ** 3))));
 
-  const args = [
-    '--executor=all-TUs',
-    `--execute-concurrency=${threads}`,
-    p.dbPath,
-  ];
-
-  const state: EngineIndexBuildState = {
-    pid: 0,
-    idxPath: p.idxPath,
-    tmpIdxPath: p.tmpIdxPath,
-    logPath: logPath(p.workDir),
-    exitCodePath: exitCodePath(p.workDir),
-    headerCount,
-    threads,
+  const pid = launchEngineIndexDriver(engine, indexerPath, threads);
+  const ticks = procStartTicks(pid);
+  const state: EngineIndexBuildStateV2 = {
+    schemaVersion: 2,
+    engineRoot: engine.rootPath,
+    engineVersion: engine.version,
+    fingerprint: plan.fingerprint,
+    status: 'running',
+    desiredState: 'running',
+    phase: 'chunks',
+    pid,
+    procStartTicks: ticks,
+    bootId: linuxBootId(),
+    indexerPath,
     indexerVersion,
-    startedAt: Date.now(),
+    threads,
+    headerCount: plan.totalHeaders,
+    totalChunks: plan.totalChunks,
+    doneChunks: 0,
+    doneHeaders: 0,
     restarts: opts?.autoRestart ? (prev?.restarts ?? 0) + 1 : 0,
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    pausedAt: null,
+    error: null,
+    paths: {
+      workDir: p.workDir, dbPath: p.dbPath, rspPath: p.rspPath,
+      chunkDir: p.chunkDir, planPath: p.planPath, fingerprintPath: p.fingerprintPath,
+      driverPath: p.driverPath, exitCodePath: p.exitCodePath, progressPath: p.progressPath,
+      mergeDonePath: p.mergeDonePath, logPath: p.logPath,
+      idxPath: p.idxPath, tmpIdxPath: p.tmpIdxPath, metaPath: p.metaPath, statePath: p.statePath,
+    },
   };
-
-  if (info.isLinux || info.isMac) {
-    // POSIX: wrapper script records the exit code, process group killable.
-    const nicePrefix = info.isLinux ? `nice -n 10 ${shQuote(indexerPath)}` : shQuote(indexerPath);
-    const script = [
-      '#!/bin/sh',
-      `${nicePrefix} ${args.map(shQuote).join(' ')} > ${shQuote(p.tmpIdxPath)} 2> ${shQuote(state.logPath)}`,
-      `echo $? > ${shQuote(state.exitCodePath)}`,
-      '',
-    ].join('\n');
-    const scriptPath = runnerScriptPath(p.workDir);
-    fs.writeFileSync(scriptPath, script, { mode: 0o755 });
-    const proc = spawn('sh', [scriptPath], { detached: true, stdio: 'ignore' });
-    proc.unref();
-    state.pid = proc.pid!;
-  } else {
-    // Windows: detached indexer, stdout/stderr to files; exit code tracked
-    // via a cmd wrapper.
-    const out = fs.openSync(p.tmpIdxPath, 'a');
-    const err = fs.openSync(state.logPath, 'a');
-    const batPath = path.join(p.workDir, 'run_indexer.cmd');
-    const bat = [
-      '@echo off',
-      `"${indexerPath}" ${args.map((a) => `"${a}"`).join(' ')} >> "${p.tmpIdxPath}" 2>> "${state.logPath}"`,
-      `echo %ERRORLEVEL% > "${state.exitCodePath}"`,
-      '',
-    ].join('\r\n');
-    fs.writeFileSync(batPath, bat);
-    const proc = spawn('cmd', ['/c', batPath], { detached: true, stdio: ['ignore', out, err] });
-    fs.closeSync(out);
-    fs.closeSync(err);
-    proc.unref();
-    state.pid = proc.pid!;
-  }
-
   writeEngineIndexBuild(engine, state);
-  log.info(`Engine index build started (pid ${state.pid}): ${headerCount} TUs, ${threads} threads -> ${p.idxPath}`);
+  if (opts?.registryDir) registerEngineIndex(engine, opts.registryDir);
+  log.info(`Engine index build started (driver pid ${pid}): ${plan.totalHeaders} TUs in ${plan.totalChunks} chunks, ${threads} threads -> ${p.idxPath}`);
   return state;
 }
 
-export type EngineIndexFinalizeResult = 'none' | 'running' | 'done' | 'failed' | 'interrupted';
+// ---------------------------------------------------------------------------
+// Finalize / reconcile
+// ---------------------------------------------------------------------------
+
+export type EngineIndexFinalizeResult =
+  | 'none' | 'running' | 'paused' | 'done' | 'failed' | 'interrupted';
+
+function idxFileLooksValid(file: string): boolean {
+  try {
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(4);
+    fs.readSync(fd, buf, 0, 4, 0);
+    const size = fs.fstatSync(fd).size;
+    fs.closeSync(fd);
+    return size > 1024 && buf.toString('latin1') === 'RIFF';
+  } catch {
+    return false;
+  }
+}
+
+function publishEngineIndex(engine: EngineInfo, st: EngineIndexBuildStateV2): boolean {
+  const p = engineIndexPaths(engine);
+  if (!fs.existsSync(st.paths.mergeDonePath) || !idxFileLooksValid(st.paths.tmpIdxPath)) return false;
+  try {
+    fs.renameSync(st.paths.tmpIdxPath, st.paths.idxPath);
+  } catch (e) {
+    log.warn('Failed to rename engine index into place', e);
+    return false;
+  }
+  const sizeBytes = fs.statSync(st.paths.idxPath).size;
+  const meta: EngineIndexMeta = {
+    engineRoot: engine.rootPath,
+    engineVersion: engine.version,
+    builtAt: Date.now(),
+    indexerVersion: st.indexerVersion,
+    headerCount: st.headerCount,
+    sizeBytes,
+  };
+  writeJsonAtomic(p.metaPath, meta);
+  touchEngineIndexBuild(engine, { status: 'ready', phase: 'merge', error: null });
+  log.info(`Engine index built: ${st.paths.idxPath} (${(sizeBytes / 1024 / 1024).toFixed(0)} MB, ${st.headerCount} TUs, ${st.totalChunks} chunks)`);
+  return true;
+}
 
 /**
- * Check a finished detached build: on exit-code 0, atomically rename the
- * tmp idx into place and write the meta sidecar; otherwise clean up.
- * Returns 'running' while the pid is alive, and 'interrupted' when the
- * wrapper was killed externally (reboot, power loss, group kill) — the
- * exit-code file was never written. State and tmp are left in place so
- * the caller can auto-restart or discard.
+ * Reconcile the build against the live process + on-disk artifacts.
+ * Called by the watcher every few seconds and on activation.
+ *
+ * Transitions:
+ *  - driver alive            -> 'running' (progress read separately)
+ *  - merge.done + valid tmp  -> publish -> 'done'
+ *  - driver exit != 0        -> 'failed' (chunks kept)
+ *  - driver dead, no exitcode, desiredState=paused/stopped -> 'paused'
+ *  - driver dead, no exitcode, desiredState=running       -> 'interrupted'
  */
 export function finalizeEngineIndexBuild(engine: EngineInfo): EngineIndexFinalizeResult {
   const st = readEngineIndexBuild(engine);
   if (!st) return 'none';
-  if (engineIndexProcState(st.pid) !== 'dead') return 'running';
+  if (st.status === 'ready') return 'none';
+  if (st.status === 'stopped') return 'paused';
 
-  // No exit-code file means the wrapper script itself was killed before
-  // it could record the indexer's status — an external interruption.
-  if (!fs.existsSync(st.exitCodePath)) return 'interrupted';
-
-  let code = -1;
-  try {
-    code = parseInt(fs.readFileSync(st.exitCodePath, 'utf8').trim(), 10);
-  } catch { /* unreadable */ }
-
-  const tmpSize = (() => { try { return fs.statSync(st.tmpIdxPath).size; } catch { return 0; } })();
-
-  clearEngineIndexBuild(engine);
-  if (code === 0 && tmpSize > 0) {
-    try {
-      fs.renameSync(st.tmpIdxPath, st.idxPath);
-    } catch (e) {
-      log.warn('Failed to rename engine index into place', e);
-      fs.rmSync(st.tmpIdxPath, { force: true });
-      return 'failed';
+  const proc = workerProcState(st);
+  if (proc !== 'dead') {
+    // Alive: detect pausing -> paused once the group actually stops.
+    if (st.status === 'pausing' && proc === 'paused') {
+      touchEngineIndexBuild(engine, { status: 'paused' });
+      return 'paused';
     }
-    const sizeBytes = fs.statSync(st.idxPath).size;
-    const meta: EngineIndexMeta = {
-      engineRoot: engine.rootPath,
-      engineVersion: engine.version,
-      builtAt: Date.now(),
-      indexerVersion: st.indexerVersion,
-      headerCount: st.headerCount,
-      sizeBytes,
-    };
-    fs.writeFileSync(engineIndexPaths(engine).metaPath, JSON.stringify(meta, null, 2));
-    log.info(`Engine index built: ${st.idxPath} (${(sizeBytes / 1024 / 1024).toFixed(0)} MB, ${st.headerCount} TUs)`);
-    return 'done';
+    return 'running';
   }
 
-  fs.rmSync(st.tmpIdxPath, { force: true });
-  log.warn(`Engine index build failed (exit code ${code}, tmp size ${tmpSize}) — see ${st.logPath}`);
-  return 'failed';
+  // Driver is dead.
+  let exitRaw: string | null = null;
+  try { exitRaw = fs.readFileSync(st.paths.exitCodePath, 'utf8').trim(); } catch { /* none */ }
+  const hasExit = exitRaw !== null && exitRaw !== '';
+  const exitCode = hasExit ? parseInt(exitRaw ?? '', 10) : NaN;
+
+  if (publishEngineIndex(engine, st)) return 'done';
+
+  if (hasExit) {
+    touchEngineIndexBuild(engine, {
+      status: 'failed',
+      error: `driver exited with code ${exitCode}`,
+    });
+    return 'failed';
+  }
+
+  // No exit code: killed externally (reboot, power loss, SIGKILL).
+  if (st.desiredState === 'paused' || st.status === 'pausing' || st.status === 'paused') {
+    touchEngineIndexBuild(engine, { status: 'paused', phase: st.phase });
+    return 'paused';
+  }
+  touchEngineIndexBuild(engine, { status: 'interrupted', error: null });
+  return 'interrupted';
 }
 
-/** Give up on an interrupted build: clear state and remove the tmp idx. */
-export function discardEngineIndexBuild(engine: EngineInfo): void {
-  const st = readEngineIndexBuild(engine);
-  clearEngineIndexBuild(engine);
-  if (st) {
-    try { fs.rmSync(st.tmpIdxPath, { force: true }); } catch { /* ignore */ }
+// ---------------------------------------------------------------------------
+// Engine registry — lets control commands find the build WITHOUT the env
+// snapshot (which is null until buildEnvSnapshot() finishes after a restart).
+// ---------------------------------------------------------------------------
+
+export interface EngineIndexRegistryEntry {
+  rootPath: string;
+  version: string;
+  registeredAt: number;
+}
+
+export function engineIndexRegistryPath(storageDir: string): string {
+  return path.join(storageDir, 'engine-index-registry.json');
+}
+
+export function registerEngineIndex(engine: EngineInfo, storageDir: string): void {
+  const file = engineIndexRegistryPath(storageDir);
+  const reg = readJsonFile<{ engines?: EngineIndexRegistryEntry[] }>(file) ?? { engines: [] };
+  const engines = reg.engines ?? [];
+  const i = engines.findIndex((e) => e.rootPath === engine.rootPath);
+  // Already registered with the same version — nothing to do (called every
+  // watcher tick; avoid a disk write each time).
+  if (i >= 0 && engines[i]!.version === engine.version) return;
+  const entry: EngineIndexRegistryEntry = {
+    rootPath: engine.rootPath,
+    version: engine.version,
+    registeredAt: Date.now(),
+  };
+  if (i >= 0) engines[i] = entry; else engines.push(entry);
+  writeJsonAtomic(file, { engines });
+}
+
+export function listRegisteredEngines(storageDir: string): EngineInfo[] {
+  const reg = readJsonFile<{ engines?: EngineIndexRegistryEntry[] }>(engineIndexRegistryPath(storageDir));
+  return (reg?.engines ?? []).map((e) => ({
+    rootPath: e.rootPath,
+    version: e.version,
+    source: 'manual' as const,
+  }));
+}
+
+/**
+ * Resolve which engine has (or had) an index build. Prefers the snapshot
+ * engine, then falls back to every registered engine — this is the fix for
+ * "Resume does nothing after a VS Code restart" where getSnapshot() is
+ * still null when the command fires.
+ */
+export function findEngineIndexTarget(
+  preferred: EngineInfo | null | undefined,
+  storageDir: string,
+): EngineInfo | null {
+  const candidates: EngineInfo[] = [];
+  if (preferred) candidates.push(preferred);
+  for (const e of listRegisteredEngines(storageDir)) {
+    if (!candidates.some((c) => c.rootPath === e.rootPath)) candidates.push(e);
   }
+  for (const e of candidates) {
+    if (readEngineIndexBuild(e)) return e;
+  }
+  return preferred ?? null;
 }
 
 /** True when clangd should be launched with --index-file for this engine. */

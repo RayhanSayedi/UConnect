@@ -135,8 +135,8 @@ export class UConnectStatusBar {
       const pct = eib.total > 0 ? ` ${Math.round((100 * eib.done) / eib.total)}%` : '';
       out.push({
         id: 'engine-index-build', source: 'engine-index', severity: eib.paused ? 'warn' : 'busy',
-        text: `engine index build · ${eib.paused ? 'paused · ' : ''}${eib.done}${eib.total ? `/${eib.total}` : ''}${pct}`,
-        detail: 'Detached clangd-indexer build — survives VS Code restarts.',
+        text: `engine index build · ${eib.phase === 'merging' ? 'merging · ' : ''}${eib.paused ? 'paused · ' : ''}${eib.done}${eib.total ? `/${eib.total}` : ''}${pct}`,
+        detail: 'Resumable chunked clangd-indexer build — survives VS Code restarts.',
       });
     }
 

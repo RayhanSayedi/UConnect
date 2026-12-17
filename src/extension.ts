@@ -5,7 +5,7 @@ import { Logger } from './core/logger';
 import { getConfig, onConfigChanged } from './core/config';
 import { getPlatform } from './platform/paths';
 import { buildEnvSnapshot, getWorkspaceContext } from './core/environment';
-import { EnvSnapshot, EngineInfo } from './core/types';
+import { EnvSnapshot } from './core/types';
 import { ClangdManager } from './clangd/manager';
 import { IndexMonitor } from './clangd/indexMonitor';
 import { BuildDiagnostics } from './build/diagnostics';
@@ -29,8 +29,10 @@ import {
   engineIndexBuildProgress,
   finalizeEngineIndexBuild,
   findClangdIndexer,
+  findEngineIndexTarget,
   readEngineIndexBuild,
-  startEngineIndexBuild,
+  registerEngineIndex,
+  resumeEngineIndexBuild,
 } from './index/engineIndex';
 
 let outputChannel: vscode.OutputChannel;
@@ -103,7 +105,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   let snapshot: EnvSnapshot | null = null;
   let requirements: RequirementCheck[] = [];
-  let engineIndexProgress: { done: number; total: number; paused?: boolean } | null = null;
+  let engineIndexProgress: { done: number; total: number; paused?: boolean; phase?: string } | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
   let buildingTarget: string | null = null;
@@ -339,37 +341,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       refreshAll();
       statusBar.update(getState());
     }),
-    { dispose: () => indexMonitor.stop() },
-    // Watch detached engine-index builds: progress + finalize on exit.
-    // Runs even for builds started before a VS Code restart. If the build
-    // was killed externally (PC reboot, crash — no exit code written), it
-    // is auto-restarted a limited number of times.
+    { dispose: () => indexMonitor.stop() },    // Watch detached engine-index builds: progress + finalize on exit.
+    // Runs even for builds started before a VS Code restart. The build is
+    // chunked + checkpointed: pause persists desiredState before SIGSTOP,
+    // resume relaunches the driver which skips committed chunks, and an
+    // interrupted worker (reboot/crash) auto-resumes from the last chunk.
     (() => {
-      const relaunchEngineIndexBuild = async (eng: EngineInfo): Promise<boolean> => {
+      const registryDir = context.globalStorageUri.fsPath;
+
+      const resolveIndexer = () => {
         const config = getConfig();
         const platform = getPlatform();
-        const indexer = findClangdIndexer(
+        return findClangdIndexer(
           snapshot?.clangd?.path ?? null, config.clangdIndexerPath, managedIndexerDir, platform,
         );
-        if (!indexer) {
-          clangdManager.logLine('UConnect: engine index auto-restart failed — clangd-indexer not found.');
-          return false;
-        }
-        const indexerVersion = await probeToolVersion(indexer).catch(() => null);
-        try {
-          startEngineIndexBuild(eng, indexer, indexerVersion, platform, config, snapshot?.project?.projectDir ?? null, { autoRestart: true });
-          return true;
-        } catch (e) {
-          clangdManager.logLine(`UConnect: engine index auto-restart failed — ${e instanceof Error ? e.message : e}`);
-          logger.warn('engine index auto-restart failed', e);
-          return false;
-        }
       };
 
       const timer = setInterval(() => {
         void (async () => {
           try {
-            const eng = snapshot?.engine ?? null;
+            // Keep the registry warm so control commands can find this
+            // engine even while the env snapshot is still null.
+            if (snapshot?.engine) registerEngineIndex(snapshot.engine, registryDir);
+            const eng = findEngineIndexTarget(snapshot?.engine ?? null, registryDir);
             if (!eng) {
               if (engineIndexProgress) {
                 engineIndexProgress = null;
@@ -379,27 +373,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               return;
             }
             const st = readEngineIndexBuild(eng);
-            const prog = engineIndexBuildProgress(eng);
             const fin = finalizeEngineIndexBuild(eng);
+
             if (fin === 'interrupted') {
-              const restarts = st?.restarts ?? 0;
-              if (restarts < 3 && await relaunchEngineIndexBuild(eng)) {
-                clangdManager.logLine(
-                  `UConnect: engine index build interrupted (e.g. by a PC restart) — auto-restarting ` +
-                  `(attempt ${restarts + 1}/3). clangd-indexer cannot resume mid-build, ` +
-                  'so progress restarts from 0.',
-                );
-                hub.event('engine-index', 'Engine index build interrupted — restarting automatically',
-                { severity: 'warn', detail: `attempt ${restarts + 1}/3 — progress restarts from 0` });
-              vscode.window.showInformationMessage('UConnect: engine index build interrupted — restarting automatically.');
-                refreshAll();
-                statusBar.update(getState());
-                return;
+              // Worker died while desiredState=running (reboot, crash,
+              // SIGKILL). Resume from committed chunks — cheap now.
+              const res = await resumeEngineIndexBuild(eng, { resolveIndexer, auto: true });
+              if (res.ok) {
+                clangdManager.logLine(`UConnect: engine index worker interrupted — resumed from committed chunks (restarts ${res.state.restarts}).`);
+                hub.event('engine-index', 'Engine index resumed after interruption',
+                  { severity: 'warn', detail: 'continuing from last committed chunk' });
+              } else {
+                clangdManager.logLine(`UConnect: engine index auto-resume failed — ${res.message}`);
+                hub.event('engine-index', 'Engine index auto-resume failed', { severity: 'error', detail: res.message });
+                vscode.window.showWarningMessage(`UConnect: engine index could not auto-resume — ${res.message}`);
               }
-              discardEngineIndexBuild(eng);
-              engineIndexProgress = null;
-              clangdManager.logLine('UConnect: engine index build interrupted and auto-restart unavailable — run "UConnect: Build Engine Index" manually.');
-              vscode.window.showWarningMessage('UConnect: engine index build interrupted — see UConnect clangd output for details.');
               refreshAll();
               statusBar.update(getState());
               return;
@@ -427,14 +415,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
             if (fin === 'failed') {
               engineIndexProgress = null;
-              clangdManager.logLine(`UConnect: engine index build failed — full log: ${st?.logPath ?? 'indexer.log'}`);
-              hub.event('engine-index', 'Engine index build failed', { severity: 'error', detail: st?.logPath ?? 'indexer.log', command: 'uconnect.openLogs' });
+              clangdManager.logLine(`UConnect: engine index build failed — ${st?.error ?? 'unknown'} — full log: ${st?.paths.logPath ?? 'indexer.log'}`);
+              hub.event('engine-index', 'Engine index build failed', { severity: 'error', detail: st?.error ?? st?.paths.logPath ?? 'indexer.log', command: 'uconnect.openLogs' });
               vscode.window.showWarningMessage('UConnect: engine index build failed — see UConnect clangd output for details.');
               refreshAll();
               statusBar.update(getState());
               return;
             }
-            const next = prog ? { done: prog.done, total: prog.total, paused: prog.paused } : null;
+            const prog = engineIndexBuildProgress(eng);
+            const next = prog ? { done: prog.done, total: prog.total, paused: prog.paused, phase: prog.phase } : null;
             const changed = JSON.stringify(next) !== JSON.stringify(engineIndexProgress);
             if (changed) {
               engineIndexProgress = next;

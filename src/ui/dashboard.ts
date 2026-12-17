@@ -533,9 +533,10 @@ function render() {
   const eib = s.engineIndexBuilding;
   if (eib) {
     const pct = eib.total > 0 ? ' · ' + Math.round(100 * eib.done / eib.total) + '%' : '';
+    const phaseLabel = eib.phase === 'merging' ? 'merging · ' : '';
     html += row('Engine Index Build', eib.paused ? 'warn' : 'busy',
-      (eib.paused ? 'paused · ' : '') + esc(eib.done) + (eib.total ? '/' + esc(eib.total) : '') + pct,
-      'Detached clangd-indexer build — survives VS Code restarts.\nControls in Tools section.');
+      phaseLabel + (eib.paused ? 'paused · ' : '') + esc(eib.done) + (eib.total ? '/' + esc(eib.total) : '') + pct,
+      'Resumable chunked clangd-indexer build — survives VS Code restarts and PC reboots.\nControls in Tools section.');
   }
 
   // Generated headers / UHT
