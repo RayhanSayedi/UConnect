@@ -775,24 +775,43 @@ process.on('SIGTERM', function () { finish(143); });
 process.on('SIGINT', function () { finish(130); });
 process.on('uncaughtException', function (e) { logLine('driver crash: ' + (e && e.stack || e)); finish(1); });
 
-function runIndexer(args, outPath) {
+function runIndexer(args, outPath, onProgress) {
   return new Promise(function (resolve) {
     var outFd, errFd;
     try {
       outFd = outPath ? fs.openSync(outPath, 'w') : fs.openSync(cfg.logPath, 'a');
-      errFd = fs.openSync(cfg.logPath, 'a');
+      errFd = onProgress ? null : fs.openSync(cfg.logPath, 'a');
     } catch (e) { logLine('open failed: ' + e.message); resolve(-1); return; }
+    var stdio = onProgress ? ['ignore', outFd, 'pipe'] : ['ignore', outFd, errFd];
     var child;
     try {
-      child = spawn(cfg.indexer, args, { stdio: ['ignore', outFd, errFd] });
+      child = spawn(cfg.indexer, args, { stdio: stdio });
     } catch (e) {
-      try { fs.closeSync(outFd); fs.closeSync(errFd); } catch (e2) {}
+      try { if (outFd) fs.closeSync(outFd); if (errFd) fs.closeSync(errFd); } catch (e2) {}
       logLine('spawn failed: ' + e.message);
       resolve(-1);
       return;
     }
     fs.closeSync(outFd);
-    fs.closeSync(errFd);
+    if (errFd) fs.closeSync(errFd);
+    if (onProgress && child.stderr) {
+      // Stream stderr to the log AND parse "[done/total] Processing file"
+      // lines so UConnect can show in-chunk progress (chunks take minutes,
+      // doneChunks alone would sit at 0 the whole time).
+      var pending = '';
+      child.stderr.on('data', function (d) {
+        var s = d.toString('utf8');
+        try { fs.appendFileSync(cfg.logPath, s); } catch (e) {}
+        pending += s;
+        var idx;
+        while ((idx = pending.indexOf('\\n')) >= 0) {
+          var line = pending.slice(0, idx);
+          pending = pending.slice(idx + 1);
+          var m = line.match(/^\\[(\\d+)\\/(\\d+)\\]/);
+          if (m) onProgress(parseInt(m[1], 10), parseInt(m[2], 10));
+        }
+      });
+    }
     child.on('error', function (e) { logLine('indexer spawn error: ' + e.message); resolve(-1); });
     child.on('close', function (code) { resolve(code === null ? 1 : code); });
   });
@@ -823,6 +842,7 @@ function chunkHeaders(donePath, fallback) {
   catch (e) { logLine('cannot read plan: ' + e.message); finish(1); return; }
   var chunks = plan.chunks || [];
   var doneHeaders = 0, doneChunks = 0;
+  var curDone = 0, curTotal = 0, curHeaders = 0;
 
   function progress(phase, current) {
     writeJson(cfg.progressPath, {
@@ -832,6 +852,9 @@ function chunkHeaders(donePath, fallback) {
       doneHeaders: doneHeaders,
       totalHeaders: plan.totalHeaders || 0,
       current: current || null,
+      currentDone: curDone,
+      currentTotal: curTotal,
+      currentHeaders: curHeaders,
       updatedAt: Date.now(),
     });
   }
@@ -848,10 +871,15 @@ function chunkHeaders(donePath, fallback) {
       continue;
     }
     try { fs.rmSync(idxPath, { force: true }); } catch (e) {}
+    curDone = 0; curTotal = c.headers || 0; curHeaders = c.headers || 0;
     progress('chunks', base);
     var code = await runIndexer(
       ['--executor=all-TUs', '--execute-concurrency=' + cfg.concurrency, cdb],
-      idxPath
+      idxPath,
+      function (d, t) {
+        curDone = d; curTotal = t;
+        progress('chunks', base);
+      }
     );
     if (code !== 0 || !validIdx(idxPath)) {
       logLine('chunk ' + base + ' failed (exit ' + code + ')');
@@ -870,6 +898,7 @@ function chunkHeaders(donePath, fallback) {
     logLine('chunk ' + base + ' done (' + doneChunks + '/' + chunks.length + ')');
   }
 
+  curDone = 0; curTotal = 0; curHeaders = 0;
   progress('merge', null);
   var mcode = await runIndexer(
     ['--merge-chunks=' + cfg.chunkDir, '--output=' + cfg.tmpIdxPath],
@@ -985,12 +1014,17 @@ export function engineIndexBuildProgress(engine: EngineInfo): {
   const prog = engineIndexDriverProgress(engine);
   const chunks = engineIndexChunkProgress(engine);
   const doneHeaders = prog?.doneHeaders ?? chunks?.doneHeaders ?? st.doneHeaders;
+  // Add the in-flight chunk's fractional progress so the UI doesn't sit
+  // at 0 for the ~5 min each 128-TU chunk takes.
+  const inFlight = prog && prog.currentTotal && prog.currentTotal > 0 && prog.currentHeaders
+    ? Math.round((prog.currentHeaders * (prog.currentDone ?? 0)) / prog.currentTotal)
+    : 0;
   const phase = prog?.phase ?? st.phase;
   const paused = st.desiredState === 'paused'
     || st.status === 'paused' || st.status === 'pausing' || st.status === 'stopped'
     || st.status === 'interrupted' || st.status === 'failed';
   return {
-    done: doneHeaders,
+    done: doneHeaders + inFlight,
     total: st.headerCount || prog?.totalHeaders || 0,
     paused,
     phase: phase === 'merge' ? 'merging' : phase,

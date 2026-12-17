@@ -83,6 +83,10 @@ export interface EngineIndexDriverProgress {
   doneHeaders: number;
   totalHeaders: number;
   current: string | null;
+  /** In-chunk progress parsed from the indexer's [done/total] stderr. */
+  currentDone?: number;
+  currentTotal?: number;
+  currentHeaders?: number;
   updatedAt: number;
 }
 
