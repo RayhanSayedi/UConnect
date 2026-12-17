@@ -7,6 +7,7 @@ import { Logger } from '../core/logger';
 import { resolveBundledCompiler } from '../unreal/engine';
 import { engineStaticIndexFile } from '../index/engineIndex';
 import { getPlatform } from '../platform/paths';
+import { OverloadSwitcher } from './overloadSwitch';
 
 const log = new Logger('clangd.manager');
 
@@ -57,6 +58,8 @@ export class ClangdManager {
   private lastProgressToken: string | number | null = null;
   private sigHelpRetrigger: vscode.Disposable | null = null;
   private sigHelpRetriggerAt = 0;
+  private readonly overloadSwitcher = new OverloadSwitcher(
+    (msg) => this.outputChannel.appendLine(`UConnect: ${msg}`));
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.outputChannel = vscode.window.createOutputChannel('UConnect clangd', { log: true });
@@ -357,6 +360,15 @@ export class ClangdManager {
             }
           }
           return list;
+        },
+        // Live overload switching: when the user arrows to a different
+        // overload in the signature-help popup and then retriggers it
+        // (typing `,`/`)`), rewrite the call's <tpl>(params) tail to the
+        // selected overload, preserving already-typed arguments.
+        provideSignatureHelp: async (document, position, context, token, next) => {
+          const help = await next(document, position, context, token);
+          this.overloadSwitcher.handle(document, position, context, help);
+          return help;
         },
       },
     };
