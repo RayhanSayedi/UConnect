@@ -5,6 +5,7 @@
   "version": "0.5.0",
   "publisher": "uconnect-dev",
   "license": "MIT",
+  "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -23,7 +24,7 @@
         {
           "id": "uconnect",
           "title": "UConnect",
-          "icon": "media/uconnect.svg"
+          "icon": "media/uconnect-panel.svg"
         }
       ]
     },
