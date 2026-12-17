@@ -114,20 +114,21 @@ export class UConnectStatusBar {
       command: 'uconnect.rebuildGameIndex',
     });
 
-    // Engine static index + detached build progress
+    // Engine static index — only surfaced once it exists (ready/stale) or is
+    // building. 'missing' is optional and stays out of the Hub entirely; the
+    // Setup page documents what it unlocks and what it costs.
     const ei = snap.engineIndex;
-    const eiSize = ei && ei.sizeBytes > 0 ? ` (${Math.round(ei.sizeBytes / 1048576)} MB)` : '';
-    out.push({
-      id: 'engine-index', source: 'engine-index',
-      // 'missing' is optional — informational, never a warning. 'stale'
-      // (engine updated since build) still warrants attention.
-      severity: ei?.state === 'ready' ? 'ok' : ei?.state === 'stale' ? 'warn' : 'info',
-      text: ei ? `engine index · ${ei.state}${eiSize}` : 'engine index · not built',
-      detail: ei
-        ? `state: ${ei.state}${eiSize}\npath: ${ei.idxPath}${ei.builtAt ? `\nbuilt: ${new Date(ei.builtAt).toLocaleString()}` : ''}${ei.headerCount ? `\nheaders: ${ei.headerCount}` : ''}`
-        : 'Shared engine static index — build via Tools → Build Engine Index.',
-      command: 'uconnect.buildEngineIndex',
-    });
+    if (ei && ei.state !== 'missing') {
+      const eiSize = ei.sizeBytes > 0 ? ` (${Math.round(ei.sizeBytes / 1048576)} MB)` : '';
+      out.push({
+        id: 'engine-index', source: 'engine-index',
+        // 'stale' (engine updated since build) still warrants attention.
+        severity: ei.state === 'ready' ? 'ok' : 'warn',
+        text: `engine index · ${ei.state}${eiSize}`,
+        detail: `state: ${ei.state}${eiSize}\npath: ${ei.idxPath}${ei.builtAt ? `\nbuilt: ${new Date(ei.builtAt).toLocaleString()}` : ''}${ei.headerCount ? `\nheaders: ${ei.headerCount}` : ''}`,
+        command: 'uconnect.buildEngineIndex',
+      });
+    }
 
     const eib = state.engineIndexBuilding;
     if (eib) {
@@ -212,6 +213,17 @@ export class UConnectStatusBar {
     const build = byId.get('build');
     const eib = byId.get('engine-index-build');
     const idx = byId.get('index');
+
+    // clangd live progress (indexing %/ETA) wins the headline — it's the
+    // most informative busy state. Checked before the derived 'index' row,
+    // which would otherwise mask it with a bare "indexing".
+    const cp = byId.get('clangd-progress');
+    if (cp?.severity === 'busy') {
+      const short = cp.text.length > 44 ? cp.text.slice(0, 41) + '…' : cp.text;
+      this.item.text = `$(sync~spin) UConnect: ${short}`;
+      this.item.tooltip = this.hub.tooltipMarkdown();
+      return;
+    }
 
     if (build?.severity === 'busy') {
       this.item.text = '$(tools) UConnect: building';

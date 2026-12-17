@@ -41,13 +41,35 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
     view.webview.html = this.html();
     view.webview.onDidReceiveMessage((msg) => void this.onMessage(msg));
     view.onDidDispose(() => { this.view = null; });
+    // Remember whether the dashboard was open so the next window/project
+    // load can re-focus it automatically.
+    view.onDidChangeVisibility(() => {
+      if (view.visible) void this.storage?.update('uconnect.dashboardWasVisible', true);
+    });
     if (this.pendingState) this.push(this.pendingState);
+  }
+
+  /** Re-focus the dashboard view in the sidebar (no-op if unavailable). */
+  async show(): Promise<void> {
+    try {
+      await vscode.commands.executeCommand('uconnect.dashboard.focus');
+    } catch {
+      try { await vscode.commands.executeCommand('workbench.view.extension.uconnect'); }
+      catch { /* view container not visible */ }
+    }
   }
 
   /** Tell the webview to drop cached Source listings and re-render. */
   refreshSource(): void {
     try {
       this.view?.webview.postMessage({ type: 'source:refresh' });
+    } catch { /* panel gone */ }
+  }
+
+  /** Flash newly-created files in the Source tree so they're easy to spot. */
+  flashFiles(paths: string[]): void {
+    try {
+      this.view?.webview.postMessage({ type: 'source:flash', paths });
     } catch { /* panel gone */ }
   }
 
@@ -324,6 +346,14 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-arrow-slot { width: 9px; flex: none; display: inline-flex; justify-content: center; }
   .uc-arrow { width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid var(--vscode-foreground); opacity: .3; transition: transform .12s ease, opacity .12s ease; }
   .uc-node.dir.open .uc-arrow { transform: rotate(90deg); opacity: .55; }
+  /* The element whose context menu is open stays highlighted until it closes */
+  .uc-node.ctx-active { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+  /* Newly created files flash so they're easy to spot after a tree refresh */
+  .uc-node.uc-flash { animation: uc-flash 3.2s ease-out 2; }
+  @keyframes uc-flash {
+    0%, 100% { background: transparent; }
+    30% { background: var(--vscode-editorWidget-border, #3794ff); box-shadow: inset 2px 0 0 var(--vscode-textLink-foreground, #3794ff); }
+  }
   .uc-loading { font-size: 11px; color: var(--vscode-descriptionForeground); padding: 4px 6px; font-style: italic; }
   .uc-src-empty { font-size: 11.5px; color: var(--vscode-descriptionForeground); padding: 6px 2px; }
   .uc-issue { display: flex; gap: 7px; align-items: flex-start; padding: 4px 6px; border-radius: 5px; font-size: 11.5px; line-height: 1.35; }
@@ -376,6 +406,8 @@ let srcRoot = null;
 // sidebar switches to another view).
 const secH = { status: 0, source: 0, tools: 0 };
 const openDirs = new Set();
+// Paths that should render with the "newly created" flash animation.
+const flashSet = new Set();
 function saveUi() {
   try { vscode.postMessage({ type: 'ui-state', h: secH, openDirs: [...openDirs] }); } catch (_) {}
 }
@@ -631,7 +663,7 @@ function nodeHtml(entry) {
   const arrow = isDir
     ? '<span class="uc-arrow-slot"><span class="uc-arrow"></span></span>'
     : '<span class="uc-arrow-slot"></span>';
-  let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + (open ? ' open' : '') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
+  let html = '<div class="uc-node ' + (isDir ? 'dir' : 'file') + (open ? ' open' : '') + (flashSet.has(entry.path) ? ' uc-flash' : '') + '" data-path="' + esc(entry.path) + '" data-kind="' + entry.kind + '">' +
     arrow +
     icon(isDir ? 'folder' : fileIcon(entry.name)) +
     '<span class="uc-node-label">' + esc(entry.name) + '</span></div>';
@@ -722,7 +754,11 @@ document.addEventListener('click', (ev) => {
 // ── Source tree context menu (in-webview, anchored at the cursor) ──
 
 let ctxMenuEl = null;
-function closeCtxMenu() { if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; } }
+let ctxActiveNode = null;
+function closeCtxMenu() {
+  if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; }
+  if (ctxActiveNode) { ctxActiveNode.classList.remove('ctx-active'); ctxActiveNode = null; }
+}
 
 function ctxItem(label, desc, action, path, kind) {
   const b = document.createElement('button');
@@ -743,6 +779,9 @@ function ctxSep() {
 
 function showCtxMenu(x, y, path, kind) {
   closeCtxMenu();
+  // Keep the clicked element highlighted for as long as its menu is open.
+  const nodeEl = document.querySelector('.uc-node[data-path="' + CSS.escape(path) + '"]');
+  if (nodeEl) { nodeEl.classList.add('ctx-active'); ctxActiveNode = nodeEl; }
   const isDir = kind === 'dir';
   const menu = document.createElement('div');
   menu.className = 'uc-ctx';
@@ -753,6 +792,11 @@ function showCtxMenu(x, y, path, kind) {
     menu.appendChild(ctxItem('New Folder…', '', 'new-folder', path, kind));
     menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('Reveal in File Explorer', '', 'reveal', path, kind));
+    menu.appendChild(ctxItem('Copy Path', '', 'copy-path', path, kind));
+    menu.appendChild(ctxSep());
+    menu.appendChild(ctxItem('Rename…', '', 'rename', path, kind));
+    menu.appendChild(ctxItem('Delete', 'move to trash', 'delete', path, kind));
+    menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('Refresh', '', 'refresh', path, kind));
   } else {
     menu.appendChild(ctxItem('Open', '', 'open', path, kind));
@@ -821,6 +865,28 @@ window.addEventListener('message', (ev) => {
     // A file op mutated the tree — drop cached listings and re-render.
     srcCache.clear();
     renderSourceTree();
+  } else if (m.type === 'source:flash') {
+    // Highlight newly created files; entries persist across re-renders
+    // until the timeout expires so lazy-loaded parents still show them.
+    const paths = Array.isArray(m.paths) ? m.paths : [];
+    for (const p of paths) {
+      if (typeof p !== 'string') continue;
+      flashSet.add(p);
+      // Expand ancestor folders up to the Source root so the flash is visible.
+      let dir = p.replace(/[\\/][^\\/]+$/, '');
+      while (srcRoot && dir.length > srcRoot.length &&
+             (dir === srcRoot || dir.startsWith(srcRoot + '/') || dir.startsWith(srcRoot + '\\'))) {
+        openDirs.add(dir);
+        const c = srcCache.get(dir);
+        if (c) c.open = true; else srcCache.set(dir, { open: true });
+        dir = dir.replace(/[\\/][^\\/]+$/, '');
+      }
+    }
+    renderSourceTree();
+    setTimeout(() => {
+      for (const p of paths) flashSet.delete(p);
+      renderSourceTree();
+    }, 7000);
   } else if (m.type === 'source') {
     const cache = srcCache.get(m.dir) || {};
     cache.loading = false;

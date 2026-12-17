@@ -641,8 +641,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // watcher so regeneration starts without waiting for an edit.
       uhtService.onHeaderChanged(headerPath);
       clangdManager.notifyFileChanges([headerPath, cppPath]);
-      // Refresh the dashboard Source tree so the new files appear.
+      // Refresh the dashboard Source tree so the new files appear, then
+      // flash them so they're easy to spot in the tree.
       dashboard.refreshSource();
+      dashboard.flashFiles([headerPath, cppPath]);
     },
   });
   context.subscriptions.push(
@@ -676,6 +678,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try {
       await refresh();
       const snap = snapshot;
+      // If the dashboard was open previously in this workspace, bring it
+      // back into focus once a UE project is detected.
+      if (snap?.project && context.workspaceState.get('uconnect.dashboardWasVisible')) {
+        setTimeout(() => void dashboard.show(), 800);
+      }
       if (snap?.clangd && snap.compDb) {
         await clangdManager.start({
           clangd: snap.clangd,
