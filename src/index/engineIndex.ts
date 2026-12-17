@@ -836,7 +836,22 @@ function chunkHeaders(donePath, fallback) {
   return fallback || 0;
 }
 
+// A killed indexer leaves chunk-NNNN.idx behind with no .done marker; the
+// merge step globs every *.idx, so uncommitted shards must be pruned or the
+// merge would read a truncated/corrupt file.
+function pruneStaleIdx() {
+  try {
+    fs.readdirSync(cfg.chunkDir).forEach(function (n) {
+      if (!/^chunk-\d+\.idx$/.test(n)) return;
+      if (!fs.existsSync(path.join(cfg.chunkDir, n.replace(/\.idx$/, '.done')))) {
+        try { fs.unlinkSync(path.join(cfg.chunkDir, n)); } catch (e) {}
+      }
+    });
+  } catch (e) {}
+}
+
 (async function main() {
+  pruneStaleIdx();
   var plan;
   try { plan = JSON.parse(fs.readFileSync(cfg.planPath, 'utf8')); }
   catch (e) { logLine('cannot read plan: ' + e.message); finish(1); return; }
@@ -899,6 +914,7 @@ function chunkHeaders(donePath, fallback) {
   }
 
   curDone = 0; curTotal = 0; curHeaders = 0;
+  pruneStaleIdx();
   progress('merge', null);
   var mcode = await runIndexer(
     ['--merge-chunks=' + cfg.chunkDir, '--output=' + cfg.tmpIdxPath],
