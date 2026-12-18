@@ -170,8 +170,19 @@ async function ensureTool(
   const root = toolsRootDir(info);
   const toolDir = path.join(root, spec.name);
   const marker = path.join(toolDir, '.complete');
-  const cached = path.join(toolDir, 'payload', spec.binPath(info));
-  if (fs.existsSync(marker) && fs.existsSync(cached)) return cached;
+  if (fs.existsSync(marker)) {
+    // Marker stores {url, bin} — bin is the binary's path relative to payload/,
+    // which differs per archive layout (versioned dirs, flat zips, …).
+    try {
+      const meta = JSON.parse(fs.readFileSync(marker, 'utf8')) as { bin?: string };
+      const rel = typeof meta.bin === 'string' && meta.bin ? meta.bin : spec.binPath(info);
+      const p = path.join(toolDir, 'payload', rel);
+      if (fs.existsSync(p)) return p;
+    } catch {
+      const cached = path.join(toolDir, 'payload', spec.binPath(info));
+      if (fs.existsSync(cached)) return cached;
+    }
+  }
 
   const url = spec.url(info);
   if (!url) throw new Error(`No ${spec.name} build available for this platform`);
@@ -199,12 +210,17 @@ async function ensureTool(
   }
   if (!info.isWindows) fs.chmodSync(binPath, 0o755);
 
+  // Keep the whole extracted payload; record where the binary actually is so
+  // the next run resolves it regardless of archive nesting (cmake-3.31.6-…/).
+  const binRelActual = path.relative(payloadDir, binPath);
   fs.rmSync(toolDir, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(toolDir), { recursive: true });
+  fs.mkdirSync(toolDir, { recursive: true });
   fs.renameSync(payloadDir, path.join(toolDir, 'payload'));
-  fs.writeFileSync(marker, url);
-  log.info(`Installed portable ${spec.name}: ${binPath}`);
-  return binPath;
+  fs.writeFileSync(marker, JSON.stringify({ url, bin: binRelActual }));
+  const installedBin = path.join(toolDir, 'payload', binRelActual);
+  fs.rmSync(staging, { recursive: true, force: true });
+  log.info(`Installed portable ${spec.name}: ${installedBin}`);
+  return installedBin;
 }
 
 function findFile(dir: string, name: string, depth: number): string | null {
