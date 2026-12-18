@@ -373,6 +373,7 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-btn.danger { color: #f48771; }
   .uc-btn:disabled { opacity: .55; cursor: default; }
   .uc-btn .codicon { flex: none; }
+  .uc-btn.uc-btn-ring { box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, #007fd4); }
   .uc-spin { animation: uc-rot .9s linear infinite; display: inline-block; }
   @keyframes uc-rot { to { transform: rotate(360deg); } }
   .uc-ctx { position: fixed; z-index: 9999; min-width: 210px; max-width: 340px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, rgba(128,128,128,.4)); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.35); padding: 4px; font-size: 12px; }
@@ -528,17 +529,16 @@ function render() {
   let eiSev, eiVal, eiTip;
   if (eib) {
     const pct = eib.total > 0 ? ' · ' + Math.round(100 * eib.done / eib.total) + '%' : '';
-    const chunk = eib.totalChunks
-      ? ' · chunk ' + Math.min((eib.doneChunks ?? 0) + 1, eib.totalChunks) + '/' + eib.totalChunks +
-        (eib.chunkTotal ? ' (' + (eib.chunkDone ?? 0) + '/' + eib.chunkTotal + ')' : '')
-      : '';
     eiSev = eib.paused ? 'warn' : 'busy';
     eiVal = (eib.phase === 'merging' ? 'merging · ' : '') + (eib.paused ? 'paused · ' : '') +
-      esc(eib.done) + (eib.total ? '/' + esc(eib.total) : '') + pct + chunk;
+      esc(eib.done) + (eib.total ? '/' + esc(eib.total) : '') + pct;
     eiTip = 'Resumable chunked clangd-indexer build — survives VS Code restarts and PC reboots.\n' +
-      'state: ' + (eib.paused ? 'paused' : 'building') + chunk +
+      'state: ' + (eib.paused ? 'paused' : 'building') +
+      (eib.totalChunks ? '\nchunk: ' + Math.min((eib.doneChunks ?? 0) + 1, eib.totalChunks) + '/' + eib.totalChunks +
+        (eib.chunkTotal ? ' (' + (eib.chunkDone ?? 0) + '/' + eib.chunkTotal + ' headers)' : '') +
+        (eib.currentChunk ? ' — ' + eib.currentChunk : '') : '') +
       (ei ? '\ninstalled index: ' + ei.state + eiSize : '\nno finished index yet') +
-      '\nControls in the Indexing & Generated Code section below.';
+      '\nControls below.';
   } else {
     eiSev = ei ? (ei.state === 'ready' ? 'ok' : ei.state === 'stale' ? 'warn' : 'info') : 'info';
     eiVal = ei ? esc(ei.state) + eiSize : 'not built';
@@ -616,9 +616,9 @@ function render() {
   html += '</div>';
   html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
   if (eib) {
-    html += '<button class="uc-btn" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
+    html += '<button class="uc-btn uc-btn-ring" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
       icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume Engine Index' : 'Pause Engine Index') + '</button>';
-    html += '<button class="uc-btn danger" data-action="engine-index-build" title="Discard ALL chunks and rebuild the engine index from scratch">' + icon('refresh') + 'Rebuild Engine Index</button>';
+    html += '<button class="uc-btn uc-btn-ring danger" data-action="engine-index-build" title="Discard ALL chunks and rebuild the engine index from scratch">' + icon('refresh') + 'Rebuild Engine Index</button>';
   } else {
     html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + (ei && ei.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index') + '</button>';
   }
