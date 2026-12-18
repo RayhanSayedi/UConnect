@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawn } from 'child_process';
+import * as os from 'os';
+import { spawn, execFileSync } from 'child_process';
 import { Logger } from '../../core/logger';
 import { PlatformInfo } from '../../platform/paths';
 import { ensureBuildTools, BuildTools } from '../../tools/portable';
@@ -87,11 +88,42 @@ function runStep(
   });
 }
 
-function defaultInstallDir(platform: PlatformInfo): string {
-  const home = process.env.HOME ?? process.env.USERPROFILE ?? '.';
+/** Default install prefix — matches uclangdDirs() discovery on every OS. */
+export function uclangdInstallDir(platform: PlatformInfo): string {
+  const home = process.env.HOME ?? process.env.USERPROFILE ?? os.homedir();
   return platform.isWindows
     ? path.join(home, 'AppData', 'Local', 'uclangd')
     : path.join(home, '.local', 'share', 'uclangd');
+}
+
+/**
+ * Locate vcvars64.bat via vswhere (Visual Studio Installer). Returns null on
+ * non-Windows or when no VS with the C++ workload is installed. LLVM builds
+ * on Windows need the MSVC environment (INCLUDE/LIB/PATH) for every step.
+ */
+export function findVcvars64(): string | null {
+  if (process.platform !== 'win32') return null;
+  const pf86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
+  const vswhere = path.join(pf86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+  if (!fs.existsSync(vswhere)) return null;
+  try {
+    const out = execFileSync(vswhere, [
+      '-latest', '-products', '*',
+      '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+      '-property', 'installationPath',
+    ], { encoding: 'utf8', timeout: 15000 }).trim();
+    if (!out) return null;
+    const vc = path.join(out, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat');
+    return fs.existsSync(vc) ? vc : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Wrap a command so it runs inside the MSVC environment (vcvars64.bat). */
+function msvcWrap(cmd: string, args: string[], vcvars: string): { cmd: string; args: string[] } {
+  const inner = [cmd, ...args].map((a) => `"${a}"`).join(' ');
+  return { cmd: 'cmd.exe', args: ['/d', '/s', '/c', `call "${vcvars}" >nul 2>&1 && ${inner}`] };
 }
 
 /**
@@ -104,8 +136,15 @@ export async function buildUclangd(
   onProgress?: ProgressFn,
 ): Promise<BuildResult> {
   const destDir = opts.destDir;
-  const installDir = opts.installDir || defaultInstallDir(platform);
+  const installDir = opts.installDir || uclangdInstallDir(platform);
   const buildDir = path.join(destDir, 'build');
+
+  // Windows: LLVM needs the MSVC environment (INCLUDE/LIB) for every step —
+  // locate vcvars64.bat via vswhere and wrap cmake/ninja in cmd /c.
+  const vcvars = platform.isWindows ? findVcvars64() : null;
+  if (platform.isWindows && !vcvars && !opts.cxx) {
+    onProgress?.('warn: no Visual Studio C++ workload found — install "Desktop development with C++" or provide cxx.');
+  }
 
   // Phase: build tools (cmake/ninja, portable fallback).
   onProgress?.('tools: resolving cmake/ninja…');
@@ -119,7 +158,7 @@ export async function buildUclangd(
   const srcDir = src.path;
 
   // Phase: configure.
-  const cxx = opts.cxx ?? 'clang++';
+  const cxx = opts.cxx ?? (platform.isWindows && vcvars ? 'cl' : 'clang++');
   const cc = opts.cc ?? cxx.replace(/\+\+$/, '');
   const cacheLaunchers: string[] = [];
   if (tools.cache) {
@@ -139,7 +178,8 @@ export async function buildUclangd(
     ...cacheLaunchers,
   ];
   onProgress?.(`configure: ${tools.cmake} ${cmakeArgs.slice(0, 6).join(' ')} …`);
-  await runStep(tools.cmake, cmakeArgs, {
+  const cfgStep = vcvars ? msvcWrap(tools.cmake, cmakeArgs, vcvars) : { cmd: tools.cmake, args: cmakeArgs };
+  await runStep(cfgStep.cmd, cfgStep.args, {
     signal: opts.signal,
     onLine: (l) => { if (/error|warning: CMake/i.test(l)) onProgress?.(`configure: ${l.slice(0, 160)}`); },
   });
@@ -147,7 +187,9 @@ export async function buildUclangd(
   // Phase: build clangd + clangd-indexer (indexer powers the engine static index).
   onProgress?.('build: ninja clangd clangd-indexer (first build can take 30–60 min)…');
   let lastLine = '';
-  await runStep(tools.ninja, ['-C', buildDir, 'clangd', 'clangd-indexer'], {
+  const ninjaArgs = ['-C', buildDir, 'clangd', 'clangd-indexer'];
+  const bldStep = vcvars ? msvcWrap(tools.ninja, ninjaArgs, vcvars) : { cmd: tools.ninja, args: ninjaArgs };
+  await runStep(bldStep.cmd, bldStep.args, {
     signal: opts.signal,
     onLine: (l) => {
       lastLine = l;

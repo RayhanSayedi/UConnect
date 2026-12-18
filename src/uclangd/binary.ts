@@ -1,0 +1,134 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import * as https from 'https';
+import { Logger } from '../core/logger';
+import { PlatformInfo } from '../platform/paths';
+import { downloadToFile, extract } from '../tools/portable';
+
+const log = new Logger('uclangd.binary');
+
+/**
+ * Prebuilt UClangd binaries from GitHub releases. The UClangd CI publishes a
+ * rolling 'uclangd-latest' release with one archive per platform containing
+ * bin/clangd + bin/clangd-indexer + lib/clang resource headers.
+ */
+const UCLANGD_REPO = 'RayhanSayedi/UClangd';
+const UCLANGD_RELEASE_TAG = 'uclangd-latest';
+
+interface GithubRelease {
+  tag_name: string;
+  assets: Array<{ name: string; browser_download_url: string }>;
+}
+
+export interface UclangdDownloadResult {
+  clangdPath: string;
+  indexerPath: string | null;
+  tag: string;
+  assetName: string;
+}
+
+/** Expected release-asset name for this platform, or null when unsupported. */
+export function uclangdReleaseAssetName(info: PlatformInfo): string | null {
+  if (info.isWindows) return 'uclangd-windows-x86_64.zip';
+  if (info.isMac) return process.arch === 'arm64' ? 'uclangd-macos-arm64.tar.gz' : null;
+  if (info.isLinux) return process.arch === 'x64' ? 'uclangd-linux-x86_64.tar.gz' : null;
+  return null;
+}
+
+function httpsJson(url: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'uconnect', Accept: 'application/vnd.github+json' } }, (res) => {
+      if (res.statusCode === 301 || res.statusCode === 302) {
+        res.resume();
+        return resolve(httpsJson(res.headers.location!));
+      }
+      if (res.statusCode === 404) return reject(new Error('not found'));
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
+      }
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch (e) { reject(e); }
+      });
+    }).on('error', reject);
+  });
+}
+
+/** Resolve the release asset URL for this platform. Throws when unavailable. */
+export async function resolveUclangdRelease(info: PlatformInfo): Promise<{ url: string; tag: string; assetName: string }> {
+  const wanted = uclangdReleaseAssetName(info);
+  if (!wanted) throw new Error(`No prebuilt UClangd for this platform (${info.platform}/${process.arch}) — use the source build instead.`);
+
+  // Prefer the rolling tag; fall back to whatever GitHub considers latest.
+  const urls = [
+    `https://api.github.com/repos/${UCLANGD_REPO}/releases/tags/${UCLANGD_RELEASE_TAG}`,
+    `https://api.github.com/repos/${UCLANGD_REPO}/releases/latest`,
+  ];
+  let lastErr: unknown = null;
+  for (const api of urls) {
+    try {
+      const release = (await httpsJson(api)) as GithubRelease;
+      const asset = release.assets.find((a) => a.name === wanted)
+        ?? release.assets.find((a) => a.name.startsWith('uclangd-') && (a.name.endsWith('.zip') || a.name.endsWith('.tar.gz')) && a.name.includes(wanted.replace('uclangd-', '').replace(/\.(zip|tar\.gz)$/, '')));
+      if (asset) return { url: asset.browser_download_url, tag: release.tag_name, assetName: asset.name };
+      throw new Error(`release ${release.tag_name} has no asset for this platform`);
+    } catch (e) {
+      lastErr = e;
+      if ((e as Error).message === 'not found') continue;
+      // A release existed but lacked our asset — still try 'latest'.
+      continue;
+    }
+  }
+  throw new Error(`No prebuilt UClangd release found yet (${(lastErr as Error)?.message ?? 'unknown'}) — use the source build, or try again after CI publishes.`);
+}
+
+/**
+ * Download + install prebuilt UClangd into installDir (bin/+lib/ layout,
+ * same as the source-build installer). Returns the binary paths.
+ */
+export async function downloadUclangd(
+  info: PlatformInfo,
+  installDir: string,
+  onProgress?: (msg: string) => void,
+): Promise<UclangdDownloadResult> {
+  const { url, tag, assetName } = await resolveUclangdRelease(info);
+  log.info(`Downloading UClangd ${tag} asset ${assetName}`);
+  onProgress?.(`release: ${tag} — ${assetName}`);
+
+  const staging = `${installDir}.dl-${process.pid}`;
+  fs.rmSync(staging, { recursive: true, force: true });
+  fs.mkdirSync(staging, { recursive: true });
+  try {
+    const archive = path.join(staging, assetName);
+    onProgress?.('download: fetching archive…');
+    await downloadToFile(url, archive, (pct) => onProgress?.(`download: ${pct}`));
+    onProgress?.('download: extracting…');
+    const payload = path.join(staging, 'payload');
+    await extract(archive, payload);
+
+    // Archive layout: bin/clangd*, lib/clang/** — merge into installDir.
+    fs.mkdirSync(installDir, { recursive: true });
+    for (const part of ['bin', 'lib']) {
+      const src = path.join(payload, part);
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, path.join(installDir, part), { recursive: true });
+      }
+    }
+    const suffix = info.exeSuffix;
+    const clangdPath = path.join(installDir, 'bin', `clangd${suffix}`);
+    if (!fs.existsSync(clangdPath)) throw new Error(`clangd binary missing after install (${clangdPath})`);
+    const indexerPath = path.join(installDir, 'bin', `clangd-indexer${suffix}`);
+    onProgress?.(`done: ${clangdPath}`);
+    return {
+      clangdPath,
+      indexerPath: fs.existsSync(indexerPath) ? indexerPath : null,
+      tag,
+      assetName,
+    };
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}

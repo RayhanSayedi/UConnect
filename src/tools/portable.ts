@@ -101,7 +101,7 @@ function run(cmd: string, args: string[], timeoutMs = 120000): Promise<void> {
 }
 
 /** Extract .tar.gz/.zip using system tar (bsdtar on Win/macOS handles zip), unzip, or python3. */
-async function extract(archive: string, destDir: string): Promise<void> {
+export async function extract(archive: string, destDir: string): Promise<void> {
   fs.mkdirSync(destDir, { recursive: true });
   const attempts: Array<[string, string[]]> = [
     ['tar', ['-xf', archive, '-C', destDir]],

@@ -7,7 +7,8 @@ import { createLogger } from '../../core/logger';
 import { getConfig, onConfigChanged } from '../../core/config';
 import { getPlatform } from '../../platform/paths';
 import { whichOnPath } from '../../tools/portable';
-import { buildUclangd } from '../../uclangd/build/runner';
+import { buildUclangd, uclangdInstallDir, findVcvars64 } from '../../uclangd/build/runner';
+import { downloadUclangd, uclangdReleaseAssetName } from '../../uclangd/binary';
 import { resolveBundledCompiler } from '../../unreal/engine';
 import { isCheckout } from '../../uclangd/source';
 
@@ -24,9 +25,13 @@ export interface SetupDeps {
 }
 
 interface WizardState {
-  buildRunning: boolean;
+  busy: 'idle' | 'download' | 'build';
   buildLog: string[];
   notice: string | null;
+  /** Set after a successful source build — ask whether to keep the build dir. */
+  cachePromptBuildDir: string | null;
+  /** Set after any successful install — show the restart prompt. */
+  ready: boolean;
 }
 
 /**
@@ -37,7 +42,7 @@ interface WizardState {
 export class SetupWizard {
   private panel: vscode.WebviewPanel | null = null;
   private buildAbort: AbortController | null = null;
-  private state: WizardState = { buildRunning: false, buildLog: [], notice: null };
+  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false };
   private configSub: vscode.Disposable | null = null;
 
   constructor(private readonly deps: SetupDeps) {}
@@ -87,6 +92,9 @@ export class SetupWizard {
   private async handleAction(id: string): Promise<void> {
     const cfg = getConfig();
     switch (id) {
+      case 'download-uclangd':
+        void this.startDownload();
+        return;
       case 'build-uclangd':
         void this.startBuild();
         return;
@@ -95,6 +103,22 @@ export class SetupWizard {
         return;
       case 'cancel-build':
         this.buildAbort?.abort();
+        return;
+      case 'keep-cache':
+      case 'drop-cache': {
+        const buildDir = this.state.cachePromptBuildDir;
+        this.state.cachePromptBuildDir = null;
+        if (id === 'drop-cache' && buildDir) {
+          this.postProgress('cache: deleting build directory…');
+          fs.rmSync(buildDir, { recursive: true, force: true });
+        } else {
+          this.postProgress('cache: keeping build directory for faster rebuilds.');
+        }
+        await this.finishSetup();
+        return;
+      }
+      case 'restart-now':
+        await vscode.commands.executeCommand('workbench.action.reloadWindow');
         return;
       case 'pick-uclangd-path': {
         const picked = await vscode.window.showOpenDialog({
@@ -117,8 +141,41 @@ export class SetupWizard {
     log.warn(`unknown wizard action: ${id}`);
   }
 
+  private async startDownload(): Promise<void> {
+    if (this.state.busy !== 'idle') return;
+    const platform = getPlatform();
+    const installDir = uclangdInstallDir(platform);
+
+    this.state.busy = 'download';
+    this.state.buildLog = [];
+    this.state.notice = null;
+    this.state.ready = false;
+    this.buildAbort = new AbortController();
+    this.postHtml();
+
+    const push = (m: string) => {
+      this.state.buildLog.push(m);
+      if (this.state.buildLog.length > 200) this.state.buildLog.shift();
+      this.postProgress(m);
+    };
+
+    try {
+      const result = await downloadUclangd(platform, installDir, push);
+      this.state.notice = `UClangd ${result.tag} installed: ${result.clangdPath}`;
+      await this.finishSetup();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.state.notice = msg === 'cancelled' ? 'Download cancelled.' : `Download failed: ${msg}`;
+      log.error('uclangd download failed', e);
+    } finally {
+      this.state.busy = 'idle';
+      this.buildAbort = null;
+      this.postHtml();
+    }
+  }
+
   private async startBuild(): Promise<void> {
-    if (this.state.buildRunning) return;
+    if (this.state.busy !== 'idle') return;
     const platform = getPlatform();
     const home = os.homedir();
     const state = this.deps.getState();
@@ -128,6 +185,7 @@ export class SetupWizard {
     const candidates = [
       path.join(home, 'Programs', 'UClangd'),
       path.join(home, '.local', 'share', 'uconnect', 'uclangd-src'),
+      path.join(home, '.local', 'share', 'uclangd-src'),
     ];
     const existing = candidates.find((d) => isCheckout(d));
     const destDir = existing ?? candidates[1]!;
@@ -143,9 +201,10 @@ export class SetupWizard {
       }
     }
 
-    this.state.buildRunning = true;
+    this.state.busy = 'build';
     this.state.buildLog = [];
     this.state.notice = null;
+    this.state.ready = false;
     this.buildAbort = new AbortController();
     this.postHtml();
 
@@ -159,23 +218,33 @@ export class SetupWizard {
       const result = await buildUclangd(platform, {
         srcDir: existing,
         destDir,
-        installDir: path.join(home, '.local', 'share', 'uclangd'),
+        installDir: uclangdInstallDir(platform),
         cxx,
         signal: this.buildAbort.signal,
       }, push);
       this.state.notice = `UClangd built: ${result.clangdPath}`;
-      await this.markDone();
-      await this.deps.refresh();
-      await this.deps.restartClangd().catch(() => undefined);
+      // Ask about the (large) build cache before finishing — the build dir
+      // holds ~15 GB of objects; deleting forces a full rebuild next time.
+      this.state.cachePromptBuildDir = result.buildDir;
+      this.postHtml();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.state.notice = msg === 'cancelled' ? 'Build cancelled — re-run to resume.' : `Build failed: ${msg}`;
       log.error('uclangd build failed', e);
     } finally {
-      this.state.buildRunning = false;
+      this.state.busy = 'idle';
       this.buildAbort = null;
       this.postHtml();
     }
+  }
+
+  /** Common tail of download/build: refresh snapshot, restart clangd, offer reload. */
+  private async finishSetup(): Promise<void> {
+    this.state.ready = true;
+    await this.markDone();
+    this.postHtml();
+    await this.deps.refresh().catch(() => undefined);
+    await this.deps.restartClangd().catch(() => undefined);
   }
 
   private postHtml(): void {
@@ -213,34 +282,65 @@ export class SetupWizard {
       snap?.clangd ? `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd)' : ''}` : 'not found — build or set a custom path'));
 
     const tools: string[] = [];
-    for (const [label, bin] of [['git', 'git'], ['cmake', 'cmake'], ['ninja', 'ninja'], ['C++ compiler', 'clang++']] as const) {
-      const found = whichOnPath(bin) !== null || (bin === 'ninja' && whichOnPath('ninja-build') !== null);
-      tools.push(this.reqRow(label, found, found ? whichOnPath(bin) ?? whichOnPath('ninja-build') ?? '' : 'not on PATH — portable download will be used'));
+    for (const [label, bin, alt] of [['cmake', 'cmake', null], ['ninja', 'ninja', 'ninja-build']] as const) {
+      const found = whichOnPath(bin) !== null || (alt !== null && whichOnPath(alt) !== null);
+      tools.push(this.reqRow(label, true, found ? (whichOnPath(bin) ?? whichOnPath(alt!) ?? '') : 'not on PATH — portable copy will be downloaded automatically'));
     }
-    tools.push(this.reqRow('Disk space', true, 'need ~8 GB free for source + build'));
+    const comp = this.compilerStatus(platform, s.snapshot?.engine?.rootPath ?? null);
+    tools.push(this.reqRow('C++ compiler', comp.ok, comp.detail));
+    const freeGb = diskFreeGb(platform.isWindows ? home : '/');
+    tools.push(this.reqRow('Disk space', freeGb === null || freeGb > 20, freeGb === null ? 'need ~20 GB free for source + build' : `${freeGb.toFixed(0)} GB free — need ~20 GB`));
 
     const detected = snap?.clangd?.kind === 'uclangd' ? snap.clangd : null;
     const ei = snap?.engineIndex;
     const eiState = ei ? `${ei.state}${ei.sizeBytes > 0 ? ` · ${Math.round(ei.sizeBytes / 1048576)} MB` : ''}` : 'not built';
+    const busy = this.state.busy !== 'idle';
+    const dlAsset = uclangdReleaseAssetName(platform);
+    const installDir = uclangdInstallDir(platform);
 
     const cards: string[] = [];
-    // Card 1 — UClangd source build (default)
+    // Card 1 — prebuilt download (recommended: no toolchain needed)
     cards.push(`<div class="uc-card${detected ? ' done' : ''}">
-      <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>UClangd — source build</strong></div>
-      <div class="uc-card-desc">UE-specialized clangd ${detected ? `(detected: ${esc(detected.version)})` : 'built from source at the clang 20.1.8 pin matching UE 5.9'}. First build takes ~30–60 min; afterwards ccache makes rebuilds fast. Installs to ~/.local/share/uclangd.</div>
+      <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
+      <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No prebuilt published for this platform yet.'}</div>
       ${detected ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
-        this.state.buildRunning
-          ? `<button class="uc-btn" data-action="cancel-build">Cancel build</button>`
-          : `<button class="uc-btn primary" data-action="build-uclangd">Build UClangd</button>`}
+        this.state.busy === 'download'
+          ? `<div class="uc-card-status">Downloading…</div><button class="uc-btn" data-action="cancel-build">Cancel</button>`
+          : dlAsset
+            ? `<button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>Download &amp; Install</button>`
+            : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>'}
     </div>`);
 
-    // Card 2 — custom path
+    // Card 2 — source build
+    cards.push(`<div class="uc-card">
+      <div class="uc-card-head"><strong>Build UClangd from source</strong></div>
+      <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(installDir)}</code>.</div>
+      ${detected && !this.state.busy ? '' :
+        this.state.busy === 'build'
+          ? `<div class="uc-card-status">Building…</div><button class="uc-btn" data-action="cancel-build">Cancel build</button>`
+          : `<button class="uc-btn" data-action="build-uclangd"${busy || !comp.ok ? ' disabled' : ''}>Build UClangd</button>`}
+      ${!comp.ok ? `<div class="uc-card-status">${esc(comp.detail)}</div>` : ''}
+    </div>`);
+
+    // Card 3 — custom path
     cards.push(`<div class="uc-card">
       <div class="uc-card-head"><strong>Custom UClangd path</strong></div>
       <div class="uc-card-desc">Point at a UClangd binary you built yourself (any location).</div>
       <div class="uc-card-status">${cfg.uclangdPath ? esc(cfg.uclangdPath) : 'not set'}</div>
       <button class="uc-btn" data-action="pick-uclangd-path">Choose…</button>
     </div>`);
+
+    // Build-cache prompt after a successful source build.
+    if (this.state.cachePromptBuildDir) {
+      cards.push(`<div class="uc-card">
+        <div class="uc-card-head"><strong>Build cache</strong></div>
+        <div class="uc-card-desc">The CMake build directory (~15 GB of objects) can be kept for fast incremental rebuilds, or deleted to save disk. The source checkout is kept either way.</div>
+        <div class="uc-card-btns">
+          <button class="uc-btn primary" data-action="keep-cache">Keep build cache</button>
+          <button class="uc-btn" data-action="drop-cache">Delete build dir</button>
+        </div>
+      </div>`);
+    }
 
     const logHtml = this.state.buildLog.length
       ? `<div class="uc-log">${this.state.buildLog.map((l) => esc(l)).join('<br>')}</div>` : '';
@@ -249,9 +349,10 @@ export class SetupWizard {
   <h2>UConnect Setup</h2>
   <p class="uc-sub">Choose how UConnect gets its C++ intelligence backend. You can change this later in Settings.</p>
   ${this.state.notice ? `<div class="uc-notice">${esc(this.state.notice)}</div>` : ''}
+  ${this.state.ready ? '<div class="uc-notice">UClangd is ready — restart VS Code to activate it.</div>' : ''}
   <div class="uc-cols">
     <div class="uc-col"><h3>Environment</h3>${reqs.join('')}
-      <h3 class="uc-mt">Build tools <span class="uc-hint">(for source build)</span></h3>${tools.join('')}</div>
+      <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}</div>
     <div class="uc-col"><h3>clangd backend</h3>${cards.join('')}</div>
   </div>
   <h3 class="uc-mt">Engine Indexing <span class="uc-hint">— optional, not required</span></h3>
@@ -269,10 +370,29 @@ export class SetupWizard {
   </div>
   ${logHtml}
   <div class="uc-foot">
-    <button class="uc-btn" data-action="skip">Decide later</button>
+    ${this.state.ready
+      ? '<button class="uc-btn primary" data-action="restart-now">Restart VS Code</button>'
+      : '<button class="uc-btn" data-action="skip">Decide later</button>'}
     <span class="uc-hint">Reopen anytime via "UConnect: Open Setup".</span>
   </div>
 </div>`;
+  }
+
+  /** C++ compiler availability for source builds (platform-aware). */
+  private compilerStatus(platform: ReturnType<typeof getPlatform>, engineRoot: string | null): { ok: boolean; detail: string } {
+    if (platform.isWindows) {
+      if (findVcvars64()) return { ok: true, detail: 'MSVC Build Tools (vcvars64) detected' };
+      const clang = whichOnPath('clang++') ?? whichOnPath('clang-cl');
+      if (clang) return { ok: false, detail: `${clang} found — but the MSVC "Desktop development with C++" workload is still required for headers/libs` };
+      const bundled = engineRoot ? resolveBundledCompiler(engineRoot, platform) : null;
+      if (bundled) return { ok: false, detail: 'UE bundled clang found — install "Desktop development with C++" for MSVC headers/libs' };
+      return { ok: false, detail: 'not found — install Visual Studio "Desktop development with C++" workload' };
+    }
+    const cc = whichOnPath('clang++') ?? whichOnPath('g++') ?? whichOnPath('c++');
+    if (cc) return { ok: true, detail: cc };
+    const bundled = engineRoot ? resolveBundledCompiler(engineRoot, platform) : null;
+    if (bundled) return { ok: true, detail: `UE bundled: ${bundled}` };
+    return { ok: false, detail: 'not found — install clang or g++' };
   }
 
   private reqRow(label: string, ok: boolean, detail: string): string {
@@ -343,6 +463,17 @@ vscode.postMessage({ type: 'ready' });
 </script>
 </body>
 </html>`;
+  }
+}
+
+function diskFreeGb(dir: string): number | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const s = (fs as any).statfsSync?.(dir);
+    if (!s) return null;
+    return (s.bavail * s.bsize) / (1024 ** 3);
+  } catch {
+    return null;
   }
 }
 
