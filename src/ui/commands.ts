@@ -187,7 +187,10 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   disposables.push(vscode.commands.registerCommand('uconnect.buildGame', () => runBuild(ctx, 'game', 'build-game')));
 
   disposables.push(vscode.commands.registerCommand('uconnect.openExtensionSettings', () =>
-    vscode.commands.executeCommand('workbench.action.openSettings', '@ext:uconnect-dev.uconnect')));
+    // Derive the extension id from the running instance — the publisher was
+    // renamed (uconnect-dev → rayhansayedi), hardcoding breaks the filter.
+    vscode.commands.executeCommand('workbench.action.openSettings',
+      `@ext:${ctx.extensionContext.extension.id}`)));
 
   disposables.push(vscode.commands.registerCommand('uconnect.buildAndLaunchEditor', async () => {
     ctx.setActionBusy?.('build-launch', true);
