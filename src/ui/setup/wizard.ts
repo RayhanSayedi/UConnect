@@ -342,8 +342,9 @@ export class SetupWizard {
       </div>`);
     }
 
-    const logHtml = this.state.buildLog.length
-      ? `<div class="uc-log">${this.state.buildLog.map((l) => esc(l)).join('<br>')}</div>` : '';
+    // Always render the log container — progress messages arriving before the
+    // next full html repost would otherwise be dropped silently.
+    const logHtml = `<div class="uc-log">${this.state.buildLog.map((l) => esc(l)).join('<br>')}</div>`;
 
     return `<div class="uc-wrap">
   <h2>UConnect Setup</h2>
@@ -436,6 +437,7 @@ export class SetupWizard {
   .uc-btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   .uc-btn.primary:hover { background: var(--vscode-button-hoverBackground); }
   .uc-log { margin-top: 14px; max-height: 180px; overflow-y: auto; background: var(--vscode-textCodeBlock-background, rgba(0,0,0,.15)); border-radius: 6px; padding: 10px 12px; font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-all; }
+  .uc-log:empty { display: none; }
   .uc-foot { margin-top: 18px; display: flex; align-items: center; gap: 12px; }
 </style>
 </head>

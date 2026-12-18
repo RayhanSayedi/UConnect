@@ -66,8 +66,11 @@ function runStep(
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let buf = '';
+    let tail = '';
     const onData = (d: Buffer) => {
-      buf += d.toString();
+      const s = d.toString();
+      tail = (tail + s).slice(-6000);
+      buf += s;
       let idx: number;
       while ((idx = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, idx).trimEnd();
@@ -83,7 +86,10 @@ function runStep(
     child.on('close', (code) => {
       opts.signal?.removeEventListener('abort', onAbort);
       if (code === 0) resolve();
-      else reject(new Error(`${cmd} exited with code ${code}`));
+      else {
+        const t = tail.trim();
+        reject(new Error(`${cmd} exited with code ${code}${t ? `\n--- output tail ---\n${t.slice(-1500)}` : ''}`));
+      }
     });
   });
 }
@@ -123,7 +129,12 @@ export function findVcvars64(): string | null {
 /** Wrap a command so it runs inside the MSVC environment (vcvars64.bat). */
 function msvcWrap(cmd: string, args: string[], vcvars: string): { cmd: string; args: string[] } {
   const inner = [cmd, ...args].map((a) => `"${a}"`).join(' ');
-  return { cmd: 'cmd.exe', args: ['/d', '/s', '/c', `call "${vcvars}" >nul 2>&1 && ${inner}`] };
+  // If vcvars itself fails, say so loudly — `>nul` hides its output, and a
+  // silent `&&` short-circuit previously surfaced as a bare "exit code 1".
+  return {
+    cmd: 'cmd.exe',
+    args: ['/d', '/s', '/c', `call "${vcvars}" >nul 2>&1 & if errorlevel 1 (echo UCONNECT_VCVARS_FAILED >&2 & exit /b 1) & ${inner}`],
+  };
 }
 
 /**

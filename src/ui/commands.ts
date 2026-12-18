@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { EnvSnapshot, EngineInfo } from '../core/types';
 import { getConfig, UConnectConfig } from '../core/config';
-import { getWorkspaceContext, setSelectedEnginePath } from '../core/environment';
+import { getWorkspaceContext, setSelectedEnginePath, workspaceFileFolderPaths } from '../core/environment';
 import { getPlatform } from '../platform/paths';
 import { defaultEngineSearchRoots, discoverEngines } from '../unreal/engine';
 import { generateCompilationDatabase } from '../compdb/generate';
@@ -89,7 +89,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   disposables.push(vscode.commands.registerCommand('uconnect.selectEngine', async () => {
     const config = getConfig();
     const { platform } = getWorkspaceContext();
-    const roots = [...defaultEngineSearchRoots(platform), ...config.engineSearchPaths];
+    const roots = [...workspaceFileFolderPaths(), ...defaultEngineSearchRoots(platform), ...config.engineSearchPaths];
     if (config.preferredEnginePath) roots.unshift(config.preferredEnginePath);
     const engines = discoverEngines(roots, platform);
     if (engines.length === 0) {

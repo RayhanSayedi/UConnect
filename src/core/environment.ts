@@ -21,6 +21,7 @@ import { Logger } from './logger';
 
 const log = new Logger('env');
 const SELECTED_ENGINE_KEY = 'uconnect.selectedEnginePath';
+let lastSnapshotSig: string | null = null;
 
 export interface WorkspaceContext {
   /** Absolute path of the first workspace folder, or null. */
@@ -34,6 +35,29 @@ export function getWorkspaceContext(): WorkspaceContext {
     rootPath: folders && folders.length > 0 ? folders[0]!.uri.fsPath : null,
     platform: getPlatform(),
   };
+}
+
+/**
+ * Folders declared in a .code-workspace file — UE's "Generate Project Files"
+ * adds the engine as a second folder, so this is the most reliable engine
+ * source on machines where the engine lives outside standard locations.
+ */
+export function workspaceFileFolderPaths(): string[] {
+  const file = vscode.workspace.workspaceFile;
+  if (!file) return [];
+  try {
+    const data = JSON.parse(fs.readFileSync(file.fsPath, 'utf8')) as { folders?: (string | { path?: string })[] };
+    const base = path.dirname(file.fsPath);
+    const roots: string[] = [];
+    for (const f of data.folders ?? []) {
+      const p = typeof f === 'string' ? f : f?.path;
+      if (!p || p.includes('${')) continue; // skip variable paths
+      roots.push(path.isAbsolute(p) ? p : path.join(base, p));
+    }
+    return roots;
+  } catch {
+    return [];
+  }
 }
 
 /** Build a ProjectInfo for a .uproject file. */
@@ -174,8 +198,9 @@ export async function buildEnvSnapshot(
     });
   }
 
-  // Engines
-  const searchRoots = [...defaultEngineSearchRoots(workspace.platform), ...config.engineSearchPaths];
+  // Engines — .code-workspace folders first (UE adds the engine as a folder),
+  // then platform defaults + user-configured search paths.
+  const searchRoots = [...workspaceFileFolderPaths(), ...defaultEngineSearchRoots(workspace.platform), ...config.engineSearchPaths];
   if (config.preferredEnginePath) searchRoots.unshift(config.preferredEnginePath);
   const engines = discoverEngines(searchRoots, workspace.platform);
   const selectedPath = getSelectedEnginePath(context);
@@ -304,14 +329,21 @@ export async function buildEnvSnapshot(
   const engineIndex = engine ? detectEngineIndex(engine) : null;
 
   const elapsedMs = Date.now() - start;
-  log.info(`Environment snapshot built in ${elapsedMs}ms`, {
+  // Startup fires several refreshes in quick succession — only log when the
+  // resolved environment actually changed, otherwise this spams duplicates.
+  const sig = JSON.stringify({
+    p: project?.uprojectPath, e: engine?.rootPath, c: compDb?.path, d: clangd?.path,
+  });
+  const details = {
     project: project?.name,
     engine: engine ? `${engine.version} @ ${engine.rootPath}` : null,
     clangd: clangd ? `${clangd.path} (${clangd.version})` : null,
     compDb: compDb ? `${compDb.path} (${compDb.entryCount} entries)` : null,
     targets: buildTargets.map((t) => t.name),
     issues: issues.length,
-  });
+  };
+  if (sig === lastSnapshotSig) log.debug('Environment snapshot rebuilt (unchanged)', details);
+  else { lastSnapshotSig = sig; log.info(`Environment snapshot built in ${elapsedMs}ms`, details); }
 
   return {
     project,
