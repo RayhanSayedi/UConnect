@@ -106,6 +106,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let snapshot: EnvSnapshot | null = null;
   let requirements: RequirementCheck[] = [];
   let engineIndexProgress: { done: number; total: number; paused?: boolean; phase?: string } | null = null;
+  // Dedupe auto-resume attempts per dead worker — 'interrupted' is returned
+  // every tick while the worker stays dead, so without this a failed resume
+  // would retry (and warn) every 5s forever.
+  let engineIndexAutoResumeKey: string | null = null;
   let lastBuildResult: string | null = null;
   let isBuilding = false;
   let buildingTarget: string | null = null;
@@ -374,10 +378,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
             const st = readEngineIndexBuild(eng);
             const fin = finalizeEngineIndexBuild(eng);
+            if (fin !== 'interrupted') engineIndexAutoResumeKey = null;
 
             if (fin === 'interrupted') {
               // Worker died while desiredState=running (reboot, crash,
-              // SIGKILL). Resume from committed chunks — cheap now.
+              // SIGKILL). Resume from committed chunks — cheap now. Attempt
+              // once per dead worker; a persistent failure waits for the
+              // user instead of retrying every tick.
+              const key = `${st?.pid ?? 0}:${st?.procStartTicks ?? ''}`;
+              if (engineIndexAutoResumeKey === key) {
+                refreshAll();
+                statusBar.update(getState());
+                return;
+              }
+              engineIndexAutoResumeKey = key;
               const res = await resumeEngineIndexBuild(eng, { resolveIndexer, auto: true });
               if (res.ok) {
                 clangdManager.logLine(`UConnect: engine index worker interrupted — resumed from committed chunks (restarts ${res.state.restarts}).`);

@@ -1031,8 +1031,9 @@ export function engineIndexBuildProgress(engine: EngineInfo): {
   const chunks = engineIndexChunkProgress(engine);
   const doneHeaders = prog?.doneHeaders ?? chunks?.doneHeaders ?? st.doneHeaders;
   // Add the in-flight chunk's fractional progress so the UI doesn't sit
-  // at 0 for the ~5 min each 128-TU chunk takes.
-  const inFlight = prog && prog.currentTotal && prog.currentTotal > 0 && prog.currentHeaders
+  // at 0 for the ~5 min each 128-TU chunk takes. Suppressed while paused —
+  // uncommitted chunk progress is lost on stop, so showing it is misleading.
+  const inFlight = st.desiredState === 'running' && prog && prog.currentTotal && prog.currentTotal > 0 && prog.currentHeaders
     ? Math.round((prog.currentHeaders * (prog.currentDone ?? 0)) / prog.currentTotal)
     : 0;
   const phase = prog?.phase ?? st.phase;
@@ -1355,19 +1356,30 @@ export function finalizeEngineIndexBuild(engine: EngineInfo): EngineIndexFinaliz
 
   if (publishEngineIndex(engine, st)) return 'done';
 
+  // Paused intent wins over any exit code: a paused build whose worker died
+  // anyway (shutdown SIGTERM wrote 143, reboot, crash) is resumable, not
+  // failed. Also self-heals a stale 'failed' status left by an older build.
+  if (st.desiredState === 'paused' || st.status === 'pausing' || st.status === 'paused') {
+    if (st.status !== 'paused') {
+      touchEngineIndexBuild(engine, { status: 'paused', phase: st.phase });
+    }
+    return 'paused';
+  }
+
   if (hasExit) {
-    touchEngineIndexBuild(engine, {
-      status: 'failed',
-      error: `driver exited with code ${exitCode}`,
-    });
-    return 'failed';
+    // Notify once: afterwards status is already 'failed' -> 'none', so the
+    // watcher does not re-log/re-warn every tick.
+    if (st.status !== 'failed') {
+      touchEngineIndexBuild(engine, {
+        status: 'failed',
+        error: `driver exited with code ${exitCode}`,
+      });
+      return 'failed';
+    }
+    return 'none';
   }
 
   // No exit code: killed externally (reboot, power loss, SIGKILL).
-  if (st.desiredState === 'paused' || st.status === 'pausing' || st.status === 'paused') {
-    touchEngineIndexBuild(engine, { status: 'paused', phase: st.phase });
-    return 'paused';
-  }
   touchEngineIndexBuild(engine, { status: 'interrupted', error: null });
   return 'interrupted';
 }

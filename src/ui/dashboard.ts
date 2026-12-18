@@ -607,10 +607,11 @@ function render() {
   html += '</div>';
   html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
   if (eib) {
-    html += '<button class="uc-btn" data-action="engine-index-pause">' + icon('debug-pause') + (eib.paused ? 'Resume' : 'Pause') + '</button>';
-    html += '<button class="uc-btn danger" data-action="engine-index-stop">' + icon('debug-stop') + 'Stop</button>';
+    html += '<button class="uc-btn" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
+      icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume' : 'Pause') + '</button>';
+    html += '<button class="uc-btn danger" data-action="engine-index-build" title="Discard all committed chunks and rebuild from scratch">' + icon('refresh') + 'Rebuild</button>';
   } else {
-    html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + 'Build Engine Index</button>';
+    html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + (ei && ei.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index') + '</button>';
   }
   html += btn('rebuild-game-index', 'refresh', 'Rebuild Game Index');
   html += btn('regen-uht', 'sync', 'Regenerate UHT');
