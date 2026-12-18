@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
+import { execFileSync } from 'child_process';
 import { Logger } from '../core/logger';
 import { PlatformInfo } from '../platform/paths';
 import { downloadToFile, extract } from '../tools/portable';
@@ -30,6 +31,23 @@ export interface UclangdDownloadResult {
 /** Asset-name suffix — must match UCLANGD_VER in the UClangd CI workflow. */
 const UCLANGD_ASSET_VER = 'ue59';
 
+/** Prebuilt Linux binaries are built on ubuntu-24.04 → require glibc >= 2.39. */
+const LINUX_MIN_GLIBC = { major: 2, minor: 39 };
+
+function linuxGlibcTooOld(): boolean {
+  if (process.platform !== 'linux') return false;
+  try {
+    const out = execFileSync('ldd', ['--version'], { encoding: 'utf8', timeout: 5000 }).split('\n')[0] ?? '';
+    const m = out.match(/(\d+)\.(\d+)/);
+    if (!m) return false; // can't determine — don't block
+    const major = Number(m[1]);
+    const minor = Number(m[2]);
+    return major < LINUX_MIN_GLIBC.major || (major === LINUX_MIN_GLIBC.major && minor < LINUX_MIN_GLIBC.minor);
+  } catch {
+    return false;
+  }
+}
+
 /** Expected release-asset name for this platform, or null when unsupported. */
 export function uclangdReleaseAssetName(info: PlatformInfo): string | null {
   const ver = `-${UCLANGD_ASSET_VER}`;
@@ -37,7 +55,10 @@ export function uclangdReleaseAssetName(info: PlatformInfo): string | null {
   if (!arch) return null;
   if (info.isWindows) return `uclangd-windows-${arch}${ver}.zip`;
   if (info.isMac) return arch === 'arm64' ? `uclangd-macos-arm64${ver}.tar.gz` : null;
-  if (info.isLinux) return `uclangd-linux-${arch}${ver}.tar.gz`;
+  if (info.isLinux) {
+    if (linuxGlibcTooOld()) return null; // prebuilt needs glibc >= 2.39 — source build instead
+    return `uclangd-linux-${arch}${ver}.tar.gz`;
+  }
   return null;
 }
 

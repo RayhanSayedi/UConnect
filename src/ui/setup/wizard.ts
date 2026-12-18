@@ -308,7 +308,7 @@ export class SetupWizard {
     // Card 1 — prebuilt download (recommended: no toolchain needed)
     cards.push(`<div class="uc-card${detected ? ' done' : ''}">
       <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
-      <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No prebuilt published for this platform yet.'}</div>
+      <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}</div>
       ${detected ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
         this.state.busy === 'download'
           ? `<div class="uc-card-status">Downloading…</div><button class="uc-btn" data-action="cancel-build">Cancel</button>`
