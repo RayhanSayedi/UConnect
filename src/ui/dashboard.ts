@@ -434,9 +434,10 @@ function actionBusy(id) {
   if (state && state.isBuilding && (id === 'build-editor' || id === 'build-game' || id === 'build-launch')) return true;
   return false;
 }
-function btn(id, iconName, labelHtml) {
+function btn(id, iconName, labelHtml, title) {
   const b = actionBusy(id);
-  return '<button class="uc-btn" data-action="' + id + '"' + (b ? ' disabled' : '') + '>' +
+  return '<button class="uc-btn" data-action="' + id + '"' + (b ? ' disabled' : '') +
+    (title ? ' title="' + esc(title) + '"' : '') + '>' +
     '<span class="codicon codicon-' + (b ? 'sync uc-spin' : iconName) + '"></span> ' +
     labelHtml + (b ? '…' : '') + '</button>';
 }
@@ -608,11 +609,13 @@ function render() {
   // ── Tools ───────────────────────────────────────────────────────
   html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Tools</span></div>' +
     '<div class="uc-body" id="uc-body-tools">';
-  html += '<div class="uc-tool-group">Build</div><div class="uc-tools">';
-  html += btn('build-launch', 'play', 'Build &amp; Launch');
-  html += btn('build-editor', 'tools', 'Build Editor');
-  html += btn('build-game', 'package', 'Build Game');
-  html += btn('launch-editor', 'run', 'Launch Editor');
+  const buildCfg = (state && state.buildConfiguration) || 'Development';
+  const buildTip = (what) => 'UBT ' + what + ' — configuration: ' + buildCfg + ' (change via the build-options dropdown)';
+  html += '<div class="uc-tool-group">Build · ' + esc(buildCfg) + '</div><div class="uc-tools">';
+  html += btn('build-launch', 'play', 'Build &amp; Launch', buildTip('editor target') + ' — then launches UnrealEditor');
+  html += btn('build-editor', 'tools', 'Build Editor', buildTip('editor target'));
+  html += btn('build-game', 'package', 'Build Game', buildTip('game target'));
+  html += btn('launch-editor', 'run', 'Launch Editor', 'Launch UnrealEditor without building — runs the ' + esc(buildCfg) + ' binaries if present');
   html += '</div>';
   html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
   if (eib) {

@@ -263,10 +263,10 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
     const s = this.getState();
     const eib = s.engineIndexBuilding;
     const items: PanelItem[] = [
-      tool('Build & Launch Editor', 'uconnect.buildAndLaunchEditor', 'default', 'play'),
-      tool('Build Editor', 'uconnect.buildEditor', undefined, 'tools'),
-      tool('Build Game', 'uconnect.buildGame', undefined, 'package'),
-      tool('Launch Editor', 'uconnect.launchEditor', undefined, 'debug-start'),
+      tool('Build & Launch Editor', 'uconnect.buildAndLaunchEditor', 'default', 'play', `UBT editor target — configuration: ${s.buildConfiguration}`),
+      tool('Build Editor', 'uconnect.buildEditor', undefined, 'tools', `UBT editor target — configuration: ${s.buildConfiguration}`),
+      tool('Build Game', 'uconnect.buildGame', undefined, 'package', `UBT game target — configuration: ${s.buildConfiguration}`),
+      tool('Launch Editor', 'uconnect.launchEditor', undefined, 'debug-start', `Launch UnrealEditor — runs the ${s.buildConfiguration} binaries`),
       tool('Regenerate Generated Headers (UHT)', 'uconnect.regenerateGeneratedHeaders', undefined, 'sync'),
     ];
     if (eib) {
@@ -286,9 +286,10 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
   }
 }
 
-function tool(label: string, command: string, description?: string, icon = 'tools'): PanelItem {
+function tool(label: string, command: string, description?: string, icon = 'tools', tooltip?: string): PanelItem {
   return new PanelItem(label, vscode.TreeItemCollapsibleState.None, { type: 'tool', command }, {
     description,
+    tooltip,
     icon: new vscode.ThemeIcon(icon),
     command: { command, title: label },
   });

@@ -674,18 +674,35 @@ async function launchProjectEditor(ctx: CommandContext): Promise<boolean> {
   return true;
 }
 
+const BUILD_CONFIGURATIONS = ['Development', 'Debug', 'DebugGame', 'Test', 'Shipping'];
+
 /** QuickPick with every build-related action — the toolbar "dropdown". */
 async function showBuildMenu(ctx: CommandContext): Promise<void> {
-  const picks: vscode.QuickPickItem[] = [
-    { label: '$(play) Build & Launch Editor', description: 'default' },
-    { label: '$(tools) Build Editor' },
-    { label: '$(package) Build Game' },
+  const current = getConfig().buildConfiguration;
+  const picks: (vscode.QuickPickItem & { config?: string })[] = [
+    { label: '$(play) Build & Launch Editor', description: `config: ${current}` },
+    { label: '$(tools) Build Editor', description: `config: ${current}` },
+    { label: '$(package) Build Game', description: `config: ${current}` },
     { label: '$(database) Build Engine Index' },
     { label: '$(sync) Regenerate Generated Headers (UHT)' },
     { label: '$(folder-opened) Launch Editor (no build)' },
+    { label: '', kind: vscode.QuickPickItemKind.Separator },
+    { label: '$(settings-gear) Build configuration', description: current },
+    ...BUILD_CONFIGURATIONS.map((c) => ({
+      label: `${c === current ? '$(check) ' : '    '}${c}`,
+      description: c === current ? 'current' : 'click to switch',
+      config: c,
+    })),
   ];
-  const sel = await vscode.window.showQuickPick(picks, { placeHolder: 'UConnect build actions' });
+  const sel = await vscode.window.showQuickPick(picks, { placeHolder: 'UConnect build options' });
   if (!sel) return;
+  const cfg = sel.config;
+  if (cfg) {
+    await vscode.workspace.getConfiguration('uconnect')
+      .update('buildConfiguration', cfg, vscode.ConfigurationTarget.Global);
+    vscode.window.showInformationMessage(`UConnect: build configuration set to ${cfg}.`);
+    return;
+  }
   switch (picks.indexOf(sel)) {
     case 0: await vscode.commands.executeCommand('uconnect.buildAndLaunchEditor'); break;
     case 1: await vscode.commands.executeCommand('uconnect.buildEditor'); break;
