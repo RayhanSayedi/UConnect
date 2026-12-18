@@ -128,6 +128,7 @@ export class SetupWizard {
         const p = picked?.[0]?.fsPath;
         if (p) {
           await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', p, vscode.ConfigurationTarget.Global);
+          await this.markDone();
           this.state.notice = `uclangdPath set to ${p} — refresh to apply.`;
         }
         this.postHtml();

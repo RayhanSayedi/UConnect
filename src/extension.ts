@@ -712,8 +712,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       } else {
         logger.info('clangd auto-start skipped', { clangd: !!snap?.clangd, compDb: !!snap?.compDb });
       }
-      // First run: offer the setup wizard (UClangd etc.).
-      if (!SetupWizard.isDone(context)) {
+      // First run: offer the setup wizard (UClangd etc.) — but only when a
+      // clangd backend is actually missing. A detected UClangd (or any
+      // configured backend) means setup needs no attention, so don't
+      // re-open on every reload just because the wizard was never finished.
+      const needsBackend = !snap?.clangd || snap.clangd.kind !== 'uclangd';
+      if (!SetupWizard.isDone(context) && needsBackend) {
         setupWizard.show();
       }
     } catch (e) {
