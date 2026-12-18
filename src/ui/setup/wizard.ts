@@ -355,6 +355,7 @@ export class SetupWizard {
       <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}</div>
     <div class="uc-col"><h3>clangd backend</h3>${cards.join('')}</div>
   </div>
+  ${logHtml}
   <h3 class="uc-mt">Engine Indexing <span class="uc-hint">— optional, not required</span></h3>
   <div class="uc-card">
     <div class="uc-card-head"><strong>Shared engine static index</strong><span class="uc-card-status" style="margin:0 0 0 auto">${esc(eiState)}</span></div>
@@ -368,7 +369,6 @@ export class SetupWizard {
       <span class="uc-hint" style="align-self:center">also available under Tools → Build Engine Index</span>
     </div>
   </div>
-  ${logHtml}
   <div class="uc-foot">
     ${this.state.ready
       ? '<button class="uc-btn primary" data-action="restart-now">Restart VS Code</button>'

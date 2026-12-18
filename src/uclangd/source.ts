@@ -41,10 +41,20 @@ async function fetchTarball(repo: string, ref: string, destDir: string, onProgre
   const archive = path.join(staging, 'src.tar.gz');
   await downloadToFile(url, archive, onProgress);
   onProgress?.('Extracting source…');
-  await run('tar', ['-xzf', archive, '-C', staging]);
+  // Windows bsdtar cannot create symlinks (LLVM keeps them in test fixture
+  // trees) and exits non-zero even though every required file extracted —
+  // tolerate the failure and verify the checkout below instead.
+  try {
+    await run('tar', ['-xzf', archive, '-C', staging]);
+  } catch (e) {
+    onProgress?.(`tar reported errors (usually harmless symlink fixtures): ${e instanceof Error ? e.message.slice(0, 140) : e}`);
+  }
   fs.rmSync(archive, { force: true });
   const inner = fs.readdirSync(staging).find((d) => d !== 'src.tar.gz' && fs.statSync(path.join(staging, d)).isDirectory());
   if (!inner) throw new Error('tarball extraction produced no source directory');
+  if (!isCheckout(path.join(staging, inner))) {
+    throw new Error('source extraction incomplete — llvm/CMakeLists.txt or clang-tools-extra/clangd missing');
+  }
   fs.renameSync(path.join(staging, inner), destDir);
   fs.rmSync(staging, { recursive: true, force: true });
 }

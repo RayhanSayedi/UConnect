@@ -159,6 +159,28 @@ export function discoverEngines(searchRoots: string[], info: PlatformInfo): Engi
   return [...found.values()].sort((a, b) => a.rootPath.localeCompare(b.rootPath));
 }
 
+/** Epic Games Launcher install manifests → engine roots it manages. */
+function epicLauncherEngineRoots(info: PlatformInfo): string[] {
+  if (!info.isWindows) return [];
+  const programData = process.env.ProgramData ?? 'C:\\ProgramData';
+  const dir = path.join(programData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests');
+  const roots: string[] = [];
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith('.item')) continue;
+      try {
+        const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { InstallLocation?: string };
+        if (typeof j.InstallLocation === 'string' && j.InstallLocation) roots.push(j.InstallLocation);
+      } catch {
+        // malformed manifest — skip
+      }
+    }
+  } catch {
+    // no launcher manifests — not an error
+  }
+  return roots;
+}
+
 /** Build default search roots: ~/Programs (or similar) is NOT assumed — use config + common locations. */
 export function defaultEngineSearchRoots(info: PlatformInfo): string[] {
   const roots: string[] = [];
@@ -173,6 +195,16 @@ export function defaultEngineSearchRoots(info: PlatformInfo): string[] {
   for (const c of candidates) {
     try {
       if (fs.statSync(c).isDirectory()) roots.push(c);
+    } catch {
+      // doesn't exist
+    }
+  }
+  // Epic Games Launcher installs (Windows default: C:\Program Files\Epic Games\UE_5.x).
+  roots.push(...epicLauncherEngineRoots(info));
+  if (info.isWindows) {
+    const epicGames = 'C:\\Program Files\\Epic Games';
+    try {
+      if (fs.statSync(epicGames).isDirectory()) roots.push(epicGames);
     } catch {
       // doesn't exist
     }
