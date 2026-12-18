@@ -105,7 +105,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   let snapshot: EnvSnapshot | null = null;
   let requirements: RequirementCheck[] = [];
-  let engineIndexProgress: { done: number; total: number; paused?: boolean; phase?: string } | null = null;
+  let engineIndexProgress: {
+    done: number; total: number; paused?: boolean; phase?: string;
+    doneChunks?: number; totalChunks?: number;
+    currentChunk?: string | null; chunkDone?: number; chunkTotal?: number;
+  } | null = null;
   // Dedupe auto-resume attempts per dead worker — 'interrupted' is returned
   // every tick while the worker stays dead, so without this a failed resume
   // would retry (and warn) every 5s forever.
@@ -437,7 +441,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               return;
             }
             const prog = engineIndexBuildProgress(eng);
-            const next = prog ? { done: prog.done, total: prog.total, paused: prog.paused, phase: prog.phase } : null;
+            const next = prog ? {
+              done: prog.done, total: prog.total, paused: prog.paused, phase: prog.phase,
+              doneChunks: prog.doneChunks, totalChunks: prog.totalChunks,
+              currentChunk: prog.currentChunk, chunkDone: prog.chunkDone, chunkTotal: prog.chunkTotal,
+            } : null;
             const changed = JSON.stringify(next) !== JSON.stringify(engineIndexProgress);
             if (changed) {
               engineIndexProgress = next;

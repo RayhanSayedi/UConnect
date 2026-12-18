@@ -233,6 +233,9 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
       case 'engine-index-stop':
         await vscode.commands.executeCommand('uconnect.stopEngineIndex');
         return;
+      case 'engine-index-rebuild-chunk':
+        await vscode.commands.executeCommand('uconnect.rebuildEngineIndexChunk');
+        return;
       case 'rebuild-game-index':
         await vscode.commands.executeCommand('uconnect.rebuildGameIndex');
         return;
@@ -373,6 +376,8 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-btn.danger { color: #f48771; }
   .uc-btn:disabled { opacity: .55; cursor: default; }
   .uc-btn .codicon { flex: none; }
+  .uc-btn-group { display: flex; gap: 6px; grid-column: 1 / -1; padding: 5px; border: 1px solid var(--vscode-focusBorder, #007fd4); border-radius: 8px; background: color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 7%, transparent); }
+  .uc-btn-group .uc-btn { flex: 1; }
   .uc-spin { animation: uc-rot .9s linear infinite; display: inline-block; }
   @keyframes uc-rot { to { transform: rotate(360deg); } }
   .uc-ctx { position: fixed; z-index: 9999; min-width: 210px; max-width: 340px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, rgba(128,128,128,.4)); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.35); padding: 4px; font-size: 12px; }
@@ -521,23 +526,32 @@ function render() {
   ].filter(Boolean).join('\n');
   html += row('Game Index', idx && idx.indexing ? 'busy' : (idx && idx.fileCount > 0 ? 'ok' : 'warn'), idxVal, idxTip);
 
-  // Engine static index
+  // Engine static index + build progress in a single row
   const ei = snap && snap.engineIndex;
-  const eiSize = ei && ei.sizeBytes > 0 ? ' · ' + Math.round(ei.sizeBytes / 1048576) + ' MB' : '';
-  const eiSev = ei ? (ei.state === 'ready' ? 'ok' : ei.state === 'stale' ? 'warn' : 'info') : 'info';
-  html += row('Engine Index', eiSev,
-    ei ? esc(ei.state) + eiSize : 'not built',
-    ei ? 'state: ' + ei.state + eiSize + '\npath: ' + ei.idxPath + (ei.builtAt ? '\nbuilt: ' + fmtTime(ei.builtAt) : '') + (ei.headerCount ? '\nheaders: ' + ei.headerCount : '') : 'Shared engine static index — build via Tools → Build Engine Index.');
-
-  // Engine index build progress (only while building)
   const eib = s.engineIndexBuilding;
+  const eiSize = ei && ei.sizeBytes > 0 ? ' · ' + Math.round(ei.sizeBytes / 1048576) + ' MB' : '';
+  let eiSev, eiVal, eiTip;
   if (eib) {
     const pct = eib.total > 0 ? ' · ' + Math.round(100 * eib.done / eib.total) + '%' : '';
-    const phaseLabel = eib.phase === 'merging' ? 'merging · ' : '';
-    html += row('Engine Index Build', eib.paused ? 'warn' : 'busy',
-      phaseLabel + (eib.paused ? 'paused · ' : '') + esc(eib.done) + (eib.total ? '/' + esc(eib.total) : '') + pct,
-      'Resumable chunked clangd-indexer build — survives VS Code restarts and PC reboots.\nControls in Tools section.');
+    const chunk = eib.totalChunks
+      ? ' · chunk ' + Math.min((eib.doneChunks ?? 0) + 1, eib.totalChunks) + '/' + eib.totalChunks +
+        (eib.chunkTotal ? ' (' + (eib.chunkDone ?? 0) + '/' + eib.chunkTotal + ')' : '')
+      : '';
+    eiSev = eib.paused ? 'warn' : 'busy';
+    eiVal = (eib.phase === 'merging' ? 'merging · ' : '') + (eib.paused ? 'paused · ' : '') +
+      esc(eib.done) + (eib.total ? '/' + esc(eib.total) : '') + pct + chunk;
+    eiTip = 'Resumable chunked clangd-indexer build — survives VS Code restarts and PC reboots.\n' +
+      'state: ' + (eib.paused ? 'paused' : 'building') + chunk +
+      (ei ? '\ninstalled index: ' + ei.state + eiSize : '\nno finished index yet') +
+      '\nControls in the Indexing & Generated Code section below.';
+  } else {
+    eiSev = ei ? (ei.state === 'ready' ? 'ok' : ei.state === 'stale' ? 'warn' : 'info') : 'info';
+    eiVal = ei ? esc(ei.state) + eiSize : 'not built';
+    eiTip = ei
+      ? 'state: ' + ei.state + eiSize + '\npath: ' + ei.idxPath + (ei.builtAt ? '\nbuilt: ' + fmtTime(ei.builtAt) : '') + (ei.headerCount ? '\nheaders: ' + ei.headerCount : '')
+      : 'Shared engine static index — build via the button below.';
   }
+  html += row('Engine Index', eiSev, eiVal, eiTip);
 
   // Generated headers / UHT
   const gh = s.generatedHeaders;
@@ -607,9 +621,12 @@ function render() {
   html += '</div>';
   html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
   if (eib) {
-    html += '<button class="uc-btn" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
-      icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume' : 'Pause') + '</button>';
-    html += '<button class="uc-btn danger" data-action="engine-index-build" title="Discard all committed chunks and rebuild from scratch">' + icon('refresh') + 'Rebuild</button>';
+    html += '<span class="uc-btn-group">' +
+      '<button class="uc-btn" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
+        icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume' : 'Pause') + '</button>' +
+      '<button class="uc-btn" data-action="engine-index-rebuild-chunk" title="Discard the in-progress chunk and re-index it — committed chunks are kept">' + icon('debug-restart') + 'Rebuild Chunk</button>' +
+      '<button class="uc-btn danger" data-action="engine-index-build" title="Discard ALL chunks and rebuild the engine index from scratch">' + icon('refresh') + 'Rebuild</button>' +
+      '</span>';
   } else {
     html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + (ei && ei.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index') + '</button>';
   }
