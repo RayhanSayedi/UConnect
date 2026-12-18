@@ -32,9 +32,12 @@ const UCLANGD_ASSET_VER = 'ue59';
 
 /** Expected release-asset name for this platform, or null when unsupported. */
 export function uclangdReleaseAssetName(info: PlatformInfo): string | null {
-  if (info.isWindows) return `uclangd-windows-x86_64-${UCLANGD_ASSET_VER}.zip`;
-  if (info.isMac) return process.arch === 'arm64' ? `uclangd-macos-arm64-${UCLANGD_ASSET_VER}.tar.gz` : null;
-  if (info.isLinux) return process.arch === 'x64' ? `uclangd-linux-x86_64-${UCLANGD_ASSET_VER}.tar.gz` : null;
+  const ver = `-${UCLANGD_ASSET_VER}`;
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x86_64' : null;
+  if (!arch) return null;
+  if (info.isWindows) return `uclangd-windows-${arch}${ver}.zip`;
+  if (info.isMac) return arch === 'arm64' ? `uclangd-macos-arm64${ver}.tar.gz` : null;
+  if (info.isLinux) return `uclangd-linux-${arch}${ver}.tar.gz`;
   return null;
 }
 
