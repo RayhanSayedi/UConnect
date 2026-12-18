@@ -7,10 +7,9 @@ import { whichOnPath } from '../tools/portable';
 
 const log = new Logger('uclangd.source');
 
-/** Upstream pin matching UE 5.9's clang generation. Switch to the UClangd
- *  fork repo/tag once it exists on GitHub. */
-export const UCLANGD_REPO = 'llvm/llvm-project';
-export const UCLANGD_REF = 'llvmorg-20.1.8';
+/** UClangd fork (UE-focused clangd) — tag tracks the UE 5.9 line. */
+export const UCLANGD_REPO = 'RayhanSayedi/UClangd';
+export const UCLANGD_REF = 'uclangd-ue59';
 
 /** Sparse-checkout dirs required for a clangd build (mirrors our local clone). */
 const SPARSE_DIRS = ['clang', 'clang-tools-extra', 'cmake', 'llvm', 'utils', 'third-party'];
