@@ -177,18 +177,9 @@ export class SetupWizard {
   private async startBuild(): Promise<void> {
     if (this.state.busy !== 'idle') return;
     const platform = getPlatform();
-    const home = os.homedir();
     const state = this.deps.getState();
     const engineRoot = state.snapshot?.engine?.rootPath ?? null;
-
-    // Prefer an existing checkout (e.g. ~/Programs/UClangd), else the default dir.
-    const candidates = [
-      path.join(home, 'Programs', 'UClangd'),
-      path.join(home, '.local', 'share', 'uconnect', 'uclangd-src'),
-      path.join(home, '.local', 'share', 'uclangd-src'),
-    ];
-    const existing = candidates.find((d) => isCheckout(d));
-    const destDir = existing ?? candidates[1]!;
+    const { existing, destDir } = this.sourceDirInfo();
 
     // Prefer UE's bundled clang as host compiler when available.
     let cxx: string | undefined;
@@ -237,6 +228,18 @@ export class SetupWizard {
       this.buildAbort = null;
       this.postHtml();
     }
+  }
+
+  /** Resolve where the UClangd source checkout + build dir live. */
+  private sourceDirInfo(): { existing: string | undefined; destDir: string } {
+    const home = os.homedir();
+    const candidates = [
+      path.join(home, 'Programs', 'UClangd'),
+      path.join(home, '.local', 'share', 'uconnect', 'uclangd-src'),
+      path.join(home, '.local', 'share', 'uclangd-src'),
+    ];
+    const existing = candidates.find((d) => isCheckout(d));
+    return { existing, destDir: existing ?? candidates[1]! };
   }
 
   /** Common tail of download/build: refresh snapshot, restart clangd, offer reload. */
@@ -298,6 +301,7 @@ export class SetupWizard {
     const busy = this.state.busy !== 'idle';
     const dlAsset = uclangdReleaseAssetName(platform);
     const installDir = uclangdInstallDir(platform);
+    const { destDir: srcDir } = this.sourceDirInfo();
 
     const cards: string[] = [];
     // Card 1 — prebuilt download (recommended: no toolchain needed)
@@ -315,7 +319,7 @@ export class SetupWizard {
     // Card 2 — source build
     cards.push(`<div class="uc-card">
       <div class="uc-card-head"><strong>Build UClangd from source</strong></div>
-      <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(installDir)}</code>.</div>
+      <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(installDir)}</code>.<br>Source + build cache (~20 GB): <code>${esc(srcDir)}</code></div>
       ${detected && !this.state.busy ? '' :
         this.state.busy === 'build'
           ? `<div class="uc-card-status">Building…</div><button class="uc-btn" data-action="cancel-build">Cancel build</button>`
