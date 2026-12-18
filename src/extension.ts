@@ -562,6 +562,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     clangdManager,
     ubtRunner,
     buildOutput: ubtRunner.channel,
+    mainLogChannel: outputChannel,
     setLastBuildResult: (s) => { lastBuildResult = s; refreshAll(); statusBar.update(getState()); },
     hub,
     setIsBuilding: (b: boolean, target?: string) => {

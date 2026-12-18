@@ -41,6 +41,8 @@ export interface CommandContext {
   clangdManager: ClangdManager;
   ubtRunner: UbtRunner;
   buildOutput: vscode.OutputChannel;
+  /** The main "UConnect" log channel (Logger global sink). */
+  mainLogChannel: vscode.OutputChannel;
   setLastBuildResult: (s: string | null) => void;
   setIsBuilding: (b: boolean, target?: string) => void;
   buildDiagnostics: BuildDiagnostics;
@@ -483,17 +485,23 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.openLogs', (channelName?: string) => {
+    // Reveal the real channel instances — creating a same-named channel can
+    // produce an empty duplicate (e.g. 'UConnect clangd' is a LogOutputChannel).
+    const channels: Array<{ name: string; ch: vscode.OutputChannel }> = [
+      { name: 'UConnect', ch: ctx.mainLogChannel },
+      { name: 'UConnect clangd', ch: ctx.clangdManager.logChannel },
+      { name: 'UConnect Build', ch: ctx.ubtRunner.channel },
+    ];
     if (channelName) {
-      const ch = vscode.window.createOutputChannel(channelName);
-      ch.show();
-      // Note: createOutputChannel with an existing name returns the same channel.
-    } else {
-      // show quick pick of known channels
-      const names = ['UConnect', 'UConnect clangd', 'UConnect Build'];
-      vscode.window.showQuickPick(names, { placeHolder: 'Select log channel' }).then((n) => {
-        if (n) vscode.window.createOutputChannel(n).show();
-      });
+      channels.find((c) => c.name === channelName)?.ch.show();
+      return;
     }
+    vscode.window.showQuickPick(
+      channels.map((c) => ({ label: c.name })),
+      { placeHolder: 'Select log channel' },
+    ).then((n) => {
+      if (n) channels.find((c) => c.name === n.label)?.ch.show();
+    });
   }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.showDiagnostics', async () => {

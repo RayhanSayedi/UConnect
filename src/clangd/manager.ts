@@ -163,6 +163,11 @@ export class ClangdManager {
   }
 
   /** Append a UConnect-authored line to the "UConnect clangd" output channel. */
+  /** The "UConnect clangd" log output channel (for the Logs picker). */
+  get logChannel(): vscode.OutputChannel {
+    return this.outputChannel;
+  }
+
   logLine(message: string): void {
     this.outputChannel.appendLine(message);
   }
