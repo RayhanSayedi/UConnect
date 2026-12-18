@@ -126,15 +126,26 @@ export function findVcvars64(): string | null {
   }
 }
 
-/** Wrap a command so it runs inside the MSVC environment (vcvars64.bat). */
-function msvcWrap(cmd: string, args: string[], vcvars: string): { cmd: string; args: string[] } {
-  const inner = [cmd, ...args].map((a) => `"${a}"`).join(' ');
-  // If vcvars itself fails, say so loudly — `>nul` hides its output, and a
-  // silent `&&` short-circuit previously surfaced as a bare "exit code 1".
-  return {
-    cmd: 'cmd.exe',
-    args: ['/d', '/s', '/c', `call "${vcvars}" >nul 2>&1 & if errorlevel 1 (echo UCONNECT_VCVARS_FAILED >&2 & exit /b 1) & ${inner}`],
-  };
+/**
+ * Write a .cmd wrapper that enters the MSVC environment (vcvars64.bat) then
+ * runs the step. A real batch file avoids cmd.exe quote-escaping issues that
+ * mangle inline `cmd /c "call \"vcvars\" … && …"` strings, and captures
+ * vcvars output so failures are diagnosable instead of a bare exit code.
+ */
+function msvcWrapFile(dir: string, name: string, vcvars: string, cmd: string, args: string[]): string {
+  const bat = path.join(dir, name);
+  const vcvarsLog = path.join(dir, 'vcvars.log');
+  const q = (a: string) => `"${String(a).replace(/"/g, '""')}"`;
+  const inner = [cmd, ...args].map(q).join(' ');
+  fs.writeFileSync(bat, [
+    '@echo off',
+    `call ${q(vcvars)} > ${q(vcvarsLog)} 2>&1`,
+    `if errorlevel 1 (echo UCONNECT_VCVARS_FAILED 1>&2 & type ${q(vcvarsLog)} 1>&2 & exit /b 1)`,
+    inner,
+    'exit /b %errorlevel%',
+    '',
+  ].join('\r\n'));
+  return bat;
 }
 
 /**
@@ -151,8 +162,13 @@ export async function buildUclangd(
   const buildDir = path.join(destDir, 'build');
 
   // Windows: LLVM needs the MSVC environment (INCLUDE/LIB) for every step —
-  // locate vcvars64.bat via vswhere and wrap cmake/ninja in cmd /c.
+  // locate vcvars64.bat via vswhere and wrap cmake/ninja in generated .cmd files.
   const vcvars = platform.isWindows ? findVcvars64() : null;
+  const msvcDir = vcvars ? fs.mkdtempSync(path.join(os.tmpdir(), 'uconnect-msvc-')) : null;
+  const wrap = (name: string, cmd: string, args: string[]) =>
+    vcvars && msvcDir
+      ? { cmd: 'cmd.exe', args: ['/d', '/s', '/c', msvcWrapFile(msvcDir, name, vcvars, cmd, args)] }
+      : { cmd, args };
   if (platform.isWindows && !vcvars && !opts.cxx) {
     onProgress?.('warn: no Visual Studio C++ workload found — install "Desktop development with C++" or provide cxx.');
   }
@@ -189,7 +205,7 @@ export async function buildUclangd(
     ...cacheLaunchers,
   ];
   onProgress?.(`configure: ${tools.cmake} ${cmakeArgs.slice(0, 6).join(' ')} …`);
-  const cfgStep = vcvars ? msvcWrap(tools.cmake, cmakeArgs, vcvars) : { cmd: tools.cmake, args: cmakeArgs };
+  const cfgStep = wrap('configure.cmd', tools.cmake, cmakeArgs);
   await runStep(cfgStep.cmd, cfgStep.args, {
     signal: opts.signal,
     onLine: (l) => { if (/error|warning: CMake/i.test(l)) onProgress?.(`configure: ${l.slice(0, 160)}`); },
@@ -199,7 +215,7 @@ export async function buildUclangd(
   onProgress?.('build: ninja clangd clangd-indexer (first build can take 30–60 min)…');
   let lastLine = '';
   const ninjaArgs = ['-C', buildDir, 'clangd', 'clangd-indexer'];
-  const bldStep = vcvars ? msvcWrap(tools.ninja, ninjaArgs, vcvars) : { cmd: tools.ninja, args: ninjaArgs };
+  const bldStep = wrap('build.cmd', tools.ninja, ninjaArgs);
   await runStep(bldStep.cmd, bldStep.args, {
     signal: opts.signal,
     onLine: (l) => {
