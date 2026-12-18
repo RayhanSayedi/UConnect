@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { execFile } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { Logger } from '../core/logger';
 import { PlatformInfo } from '../platform/paths';
 
@@ -245,6 +245,130 @@ export function findCacheTool(info: PlatformInfo): string | null {
     if (hit) return hit;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Python 3.8+ — required by LLVM's CMake (find_package(Python3)).
+// Resolution order: system PATH → UE bundled → portable python-build-standalone.
+// ---------------------------------------------------------------------------
+
+function pythonAssetNeedle(info: PlatformInfo): string | null {
+  const a = process.arch;
+  const arch = a === 'arm64' ? 'aarch64' : 'x86_64';
+  if (info.isWindows) return `${arch}-pc-windows-msvc`;
+  if (info.isMac) return `${arch}-apple-darwin`;
+  return `${arch}-unknown-linux-gnu`;
+}
+
+function pythonExeName(info: PlatformInfo): string {
+  return info.isWindows ? 'python.exe' : 'python3';
+}
+
+/** True when `exe --version` reports Python >= 3.8. */
+function pythonVersionOk(exe: string): boolean {
+  try {
+    const out = execFileSync(exe, ['--version'], {
+      encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    const m = out.match(/Python (\d+)\.(\d+)/);
+    return !!m && (Number(m[1]) > 3 || (Number(m[1]) === 3 && Number(m[2]) >= 8));
+  } catch {
+    return false;
+  }
+}
+
+function httpsJson(url: string): Promise<{ assets?: Array<{ name: string; browser_download_url: string }> }> {
+  return new Promise((resolve, reject) => {
+    void import('https').then(({ get }) => {
+      get(url, { headers: { 'User-Agent': 'uconnect', Accept: 'application/vnd.github+json' } }, (res) => {
+        if (res.statusCode === 301 || res.statusCode === 302) {
+          res.resume();
+          return resolve(httpsJson(res.headers.location!));
+        }
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(e); } });
+      }).on('error', reject);
+    }).catch(reject);
+  });
+}
+
+/**
+ * Resolve a Python >= 3.8 interpreter for the LLVM build.
+ * Order: UE bundled → system PATH → portable python-build-standalone download.
+ * Returns the interpreter path, or null when the platform has no portable build.
+ */
+export async function ensurePython(
+  info: PlatformInfo,
+  opts: { engineRoot?: string | null } = {},
+  onProgress?: (msg: string) => void,
+): Promise<string | null> {
+  const exeName = pythonExeName(info);
+
+  // 1. UE's bundled Python (Engine/Binaries/ThirdParty/Python3).
+  if (opts.engineRoot) {
+    const pyRoot = path.join(opts.engineRoot, 'Engine', 'Binaries', 'ThirdParty', 'Python3');
+    const hit = findFile(pyRoot, exeName, 4);
+    if (hit && pythonVersionOk(hit)) {
+      onProgress?.(`python: using UE bundled ${hit}`);
+      return hit;
+    }
+  }
+
+  // 2. System interpreter on PATH (python3, then python — py launcher on Windows).
+  for (const name of info.isWindows ? ['python3', 'python', 'py'] : ['python3', 'python']) {
+    const sys = whichOnPath(name, process.env.PATH);
+    if (sys && pythonVersionOk(sys)) {
+      onProgress?.(`python: using system ${sys}`);
+      return sys;
+    }
+  }
+
+  // 3. Portable python-build-standalone (astral-sh) — cached under tools dir.
+  const needle = pythonAssetNeedle(info);
+  if (!needle) return null;
+  const root = toolsRootDir(info);
+  const toolDir = path.join(root, 'python');
+  const marker = path.join(toolDir, '.complete');
+  if (fs.existsSync(marker)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(marker, 'utf8')) as { bin?: string };
+      const rel = typeof meta.bin === 'string' && meta.bin ? meta.bin : `python/${exeName}`;
+      const p = path.join(toolDir, 'payload', rel);
+      if (fs.existsSync(p)) return p;
+    } catch { /* fall through to re-download */ }
+  }
+
+  onProgress?.('python: resolving python-build-standalone release…');
+  const release = await httpsJson('https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest');
+  const asset = (release.assets ?? [])
+    .filter((a) => a.name.includes('install_only.tar.gz') && a.name.includes(needle))
+    .sort((a, b) => b.name.localeCompare(a.name))[0];
+  if (!asset) return null;
+
+  const staging = path.join(root, `.dl-python-${process.pid}`);
+  fs.rmSync(staging, { recursive: true, force: true });
+  fs.mkdirSync(staging, { recursive: true });
+  const archive = path.join(staging, 'python.tar.gz');
+  onProgress?.('Downloading portable Python 3…');
+  await downloadToFile(asset.browser_download_url, archive, onProgress);
+  onProgress?.('Extracting Python…');
+  const payloadDir = path.join(staging, 'payload');
+  await extract(archive, payloadDir);
+  fs.rmSync(archive, { force: true });
+
+  let binPath = findFile(payloadDir, exeName, 4);
+  if (!binPath) throw new Error(`python binary '${exeName}' not found in archive`);
+  const binRel = path.relative(payloadDir, binPath);
+  fs.rmSync(toolDir, { recursive: true, force: true });
+  fs.mkdirSync(toolDir, { recursive: true });
+  fs.renameSync(payloadDir, path.join(toolDir, 'payload'));
+  fs.writeFileSync(marker, JSON.stringify({ url: asset.browser_download_url, bin: binRel }));
+  fs.rmSync(staging, { recursive: true, force: true });
+  const installed = path.join(toolDir, 'payload', binRel);
+  log.info(`Installed portable python: ${installed}`);
+  return installed;
 }
 
 /** Resolve cmake+ninja(+cache) for a source build, downloading if needed. */

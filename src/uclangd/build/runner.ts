@@ -4,7 +4,7 @@ import * as os from 'os';
 import { spawn, execFileSync } from 'child_process';
 import { Logger } from '../../core/logger';
 import { PlatformInfo } from '../../platform/paths';
-import { ensureBuildTools, BuildTools } from '../../tools/portable';
+import { ensureBuildTools, ensurePython, BuildTools } from '../../tools/portable';
 import { ensureSource, UCLANGD_REPO, UCLANGD_REF, ProgressFn } from '../source';
 
 const log = new Logger('uclangd.build');
@@ -30,6 +30,8 @@ export interface BuildOptions {
   /** GitHub repo override (fork once it exists). */
   repo?: string;
   ref?: string;
+  /** Engine root — used to find UE's bundled Python for the LLVM build. */
+  engineRoot?: string | null;
   signal?: AbortSignal;
 }
 
@@ -177,6 +179,11 @@ export async function buildUclangd(
   onProgress?.('tools: resolving cmake/ninja…');
   const tools: BuildTools = await ensureBuildTools(platform, onProgress);
 
+  // Phase: Python 3.8+ — LLVM's CMake requires it (find_package(Python3)).
+  // UE bundles one; otherwise system PATH, else portable download.
+  const python = await ensurePython(platform, { engineRoot: opts.engineRoot ?? null }, onProgress);
+  if (!python) onProgress?.('warn: no Python 3.8+ found and no portable build for this platform');
+
   // Phase: source.
   onProgress?.('source: ensuring llvm-project checkout…');
   const src = opts.srcDir && fs.existsSync(path.join(opts.srcDir, 'llvm', 'CMakeLists.txt'))
@@ -202,6 +209,7 @@ export async function buildUclangd(
     '-DLLVM_ENABLE_PROJECTS=clang;clang-tools-extra',
     `-DCMAKE_C_COMPILER=${cc}`,
     `-DCMAKE_CXX_COMPILER=${cxx}`,
+    ...(python ? [`-DPython3_EXECUTABLE=${python}`] : []),
     ...cacheLaunchers,
   ];
   onProgress?.(`configure: ${tools.cmake} ${cmakeArgs.slice(0, 6).join(' ')} …`);

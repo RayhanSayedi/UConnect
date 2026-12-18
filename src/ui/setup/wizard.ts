@@ -220,6 +220,7 @@ export class SetupWizard {
         destDir,
         installDir: uclangdInstallDir(platform),
         cxx,
+        engineRoot,
         signal: this.buildAbort.signal,
       }, push);
       this.state.notice = `UClangd built: ${result.clangdPath}`;
@@ -282,9 +283,9 @@ export class SetupWizard {
       snap?.clangd ? `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd)' : ''}` : 'not found — build or set a custom path'));
 
     const tools: string[] = [];
-    for (const [label, bin, alt] of [['cmake', 'cmake', null], ['ninja', 'ninja', 'ninja-build']] as const) {
+    for (const [label, bin, alt] of [['cmake', 'cmake', null], ['ninja', 'ninja', 'ninja-build'], ['Python 3.8+', 'python3', 'python']] as const) {
       const found = whichOnPath(bin) !== null || (alt !== null && whichOnPath(alt) !== null);
-      tools.push(this.reqRow(label, true, found ? (whichOnPath(bin) ?? whichOnPath(alt!) ?? '') : 'not on PATH — portable copy will be downloaded automatically'));
+      tools.push(this.reqRow(label, true, found ? (whichOnPath(bin) ?? whichOnPath(alt!) ?? '') : 'not on PATH — UE bundled or portable copy will be used'));
     }
     const comp = this.compilerStatus(platform, s.snapshot?.engine?.rootPath ?? null);
     tools.push(this.reqRow('C++ compiler', comp.ok, comp.detail));
