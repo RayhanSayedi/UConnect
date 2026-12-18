@@ -233,9 +233,6 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
       case 'engine-index-stop':
         await vscode.commands.executeCommand('uconnect.stopEngineIndex');
         return;
-      case 'engine-index-rebuild-chunk':
-        await vscode.commands.executeCommand('uconnect.rebuildEngineIndexChunk');
-        return;
       case 'rebuild-game-index':
         await vscode.commands.executeCommand('uconnect.rebuildGameIndex');
         return;
@@ -376,8 +373,6 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-btn.danger { color: #f48771; }
   .uc-btn:disabled { opacity: .55; cursor: default; }
   .uc-btn .codicon { flex: none; }
-  .uc-btn-group { display: flex; gap: 6px; grid-column: 1 / -1; padding: 5px; border: 1px solid var(--vscode-focusBorder, #007fd4); border-radius: 8px; background: color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 7%, transparent); }
-  .uc-btn-group .uc-btn { flex: 1; }
   .uc-spin { animation: uc-rot .9s linear infinite; display: inline-block; }
   @keyframes uc-rot { to { transform: rotate(360deg); } }
   .uc-ctx { position: fixed; z-index: 9999; min-width: 210px; max-width: 340px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, rgba(128,128,128,.4)); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.35); padding: 4px; font-size: 12px; }
@@ -621,12 +616,9 @@ function render() {
   html += '</div>';
   html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
   if (eib) {
-    html += '<span class="uc-btn-group">' +
-      '<button class="uc-btn" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
-        icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume' : 'Pause') + '</button>' +
-      '<button class="uc-btn" data-action="engine-index-rebuild-chunk" title="Discard the in-progress chunk and re-index it — committed chunks are kept">' + icon('debug-restart') + 'Rebuild Chunk</button>' +
-      '<button class="uc-btn danger" data-action="engine-index-build" title="Discard ALL chunks and rebuild the engine index from scratch">' + icon('refresh') + 'Rebuild</button>' +
-      '</span>';
+    html += '<button class="uc-btn" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
+      icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume Engine Index' : 'Pause Engine Index') + '</button>';
+    html += '<button class="uc-btn danger" data-action="engine-index-build" title="Discard ALL chunks and rebuild the engine index from scratch">' + icon('refresh') + 'Rebuild Engine Index</button>';
   } else {
     html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + (ei && ei.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index') + '</button>';
   }

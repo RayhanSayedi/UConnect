@@ -21,7 +21,6 @@ import {
   readEngineIndexBuild,
   registerEngineIndex,
   resumeEngineIndexBuild,
-  rebuildEngineIndexChunk,
   startEngineIndexBuild,
   engineIndexBuildActive,
   pauseEngineIndexBuild,
@@ -368,34 +367,6 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       vscode.window.setStatusBarMessage(`UConnect: ${res.message}`, 4000);
     } else {
       vscode.window.showWarningMessage(`UConnect: ${res.message}`);
-    }
-  }));
-
-  disposables.push(vscode.commands.registerCommand('uconnect.rebuildEngineIndexChunk', async () => {
-    const engine = indexControlEngine();
-    if (!engine) {
-      vscode.window.showWarningMessage('UConnect: no engine index build found.');
-      return;
-    }
-    const st = readEngineIndexBuild(engine);
-    if (!st || st.status === 'ready') {
-      vscode.window.showWarningMessage('UConnect: no engine index build in progress.');
-      return;
-    }
-    const proceed = await vscode.window.showWarningMessage(
-      'Rebuild the current engine index chunk?\n\n' +
-      `The in-progress chunk will be discarded and re-indexed; all ${st.doneChunks} committed chunks are kept.`,
-      { modal: true },
-      'Rebuild Chunk',
-    );
-    if (proceed !== 'Rebuild Chunk') return;
-    const res = await rebuildEngineIndexChunk(engine, {
-      resolveIndexer: () => resolveIndexerForResume(engine),
-    });
-    if (res.ok) {
-      vscode.window.setStatusBarMessage(`UConnect: ${res.message}`, 4000);
-    } else {
-      vscode.window.showErrorMessage(`UConnect: ${res.message}`);
     }
   }));
 

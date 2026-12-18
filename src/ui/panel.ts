@@ -271,7 +271,6 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
     ];
     if (eib) {
       items.push(tool(eib.paused ? 'Resume Engine Index' : 'Pause Engine Index', eib.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex', undefined, eib.paused ? 'debug-continue' : 'debug-pause'));
-      items.push(tool('Rebuild Current Engine Index Chunk', 'uconnect.rebuildEngineIndexChunk', undefined, 'debug-restart'));
       items.push(tool('Stop Engine Index', 'uconnect.stopEngineIndex', undefined, 'debug-stop'));
     } else {
       items.push(tool('Build Engine Index', 'uconnect.buildEngineIndex', undefined, 'database'));

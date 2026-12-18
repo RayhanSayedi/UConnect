@@ -1175,60 +1175,6 @@ export async function stopEngineIndexBuild(engine: EngineInfo): Promise<EngineIn
   return { ok: true, state: s ?? st, message: 'Engine index build stopped — committed chunks were kept.' };
 }
 
-/**
- * Rebuild the current chunk: stop the worker (keeping committed chunks),
- * delete the first uncommitted chunk's partial artifacts, then relaunch —
- * the driver re-indexes that chunk and continues. Use when a chunk's output
- * is suspect or it appears stuck; committed .done chunks are untouched.
- */
-export async function rebuildEngineIndexChunk(
-  engine: EngineInfo,
-  opts?: { resolveIndexer?: () => string | null },
-): Promise<EngineIndexControlResult> {
-  const st = readEngineIndexBuild(engine);
-  if (!st) return { ok: false, code: 'NO_BUILD', message: 'No engine index build found for this engine.' };
-  if (st.status === 'ready') return { ok: false, code: 'READY', message: 'The engine index is already built.' };
-
-  const p = engineIndexPaths(engine);
-  const plan = readJsonFile<ChunkPlan>(p.planPath);
-  if (!plan) {
-    return { ok: false, code: 'STATE_INVALID', message: 'Chunk plan is missing — cannot rebuild a chunk. Rebuild the engine index.' };
-  }
-  // Current chunk = first plan entry without a .done marker.
-  let target: string | null = null;
-  for (const c of plan.chunks) {
-    if (!fs.existsSync(path.join(p.chunkDir, `${c.dir}.done`))) { target = c.dir; break; }
-  }
-  if (!target) {
-    return { ok: true, state: st, message: 'All chunks are committed — nothing to rebuild (merge pending or done).' };
-  }
-
-  // Persist paused intent BEFORE killing so a watcher tick between SIGTERM
-  // and the state update cannot misread the exit as a failure.
-  touchEngineIndexBuild(engine, { desiredState: 'paused', status: 'pausing', pausedAt: Date.now() });
-  const proc = workerProcState(st);
-  if (proc === 'paused') killWorkerGroup(st.pid, 'SIGCONT');
-  if (proc !== 'dead') killWorkerGroup(st.pid, 'SIGTERM');
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    if (workerProcState(st) === 'dead') break;
-  }
-  touchEngineIndexBuild(engine, { status: 'stopped' });
-
-  // Drop the target chunk's artifacts — .done included, so a committed-but-
-  // suspect chunk can be redone too. The driver re-creates them.
-  for (const suffix of ['.idx', '.done']) {
-    try { fs.rmSync(path.join(p.chunkDir, `${target}${suffix}`), { force: true }); } catch { /* ignore */ }
-  }
-  log.info(`Engine index chunk ${target} marked for rebuild`);
-
-  const res = await resumeEngineIndexBuild(engine, opts);
-  if (res.ok) {
-    return { ok: true, state: res.state, message: `Engine index chunk ${target} will be rebuilt — continuing from committed chunks.` };
-  }
-  return res;
-}
-
 /** Discard everything: state, chunks, plan, tmp idx. Next build starts at 0. */
 export function discardEngineIndexBuild(engine: EngineInfo): void {
   const p = engineIndexPaths(engine);
