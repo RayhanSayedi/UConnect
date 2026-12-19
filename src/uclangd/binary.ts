@@ -121,6 +121,7 @@ export async function downloadUclangd(
   installDir: string,
   onProgress?: (msg: string) => void,
   onDlProgress?: (info: DownloadProgress) => void,
+  signal?: AbortSignal,
 ): Promise<UclangdDownloadResult> {
   const { url, tag, assetName } = await resolveUclangdRelease(info);
   log.info(`Downloading UClangd ${tag} asset ${assetName}`);
@@ -135,7 +136,7 @@ export async function downloadUclangd(
     await downloadToFile(url, archive, (pct, info) => {
       onProgress?.(`download: ${pct}`);
       if (info) onDlProgress?.(info);
-    });
+    }, signal);
     onProgress?.('download: extracting…');
     const payload = path.join(staging, 'payload');
     await extract(archive, payload);

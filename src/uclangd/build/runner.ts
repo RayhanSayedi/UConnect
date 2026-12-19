@@ -188,7 +188,7 @@ export async function buildUclangd(
   onProgress?.('source: ensuring llvm-project checkout…');
   const src = opts.srcDir && fs.existsSync(path.join(opts.srcDir, 'llvm', 'CMakeLists.txt'))
     ? { path: opts.srcDir, method: 'existing' as const }
-    : await ensureSource(destDir, { repo: opts.repo ?? UCLANGD_REPO, ref: opts.ref ?? UCLANGD_REF }, onProgress);
+    : await ensureSource(destDir, { repo: opts.repo ?? UCLANGD_REPO, ref: opts.ref ?? UCLANGD_REF }, onProgress, opts.signal);
   const srcDir = src.path;
 
   // Phase: configure.

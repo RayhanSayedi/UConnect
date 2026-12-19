@@ -333,7 +333,7 @@ export class SetupWizard {
     };
 
     try {
-      const result = await downloadUclangd(platform, installDir, push, onDl);
+      const result = await downloadUclangd(platform, installDir, push, onDl, this.buildAbort?.signal);
       this.state.notice = `UClangd ${result.tag} installed: ${result.clangdPath}`;
       await this.finishSetup();
     } catch (e) {

@@ -136,6 +136,7 @@ export async function downloadToFile(
   url: string,
   dest: string,
   onProgress?: (msg: string, info?: DownloadProgress) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const https = await import('https');
   await new Promise<void>((resolve, reject) => {
@@ -145,7 +146,7 @@ export async function downloadToFile(
       if (res.statusCode === 301 || res.statusCode === 302) {
         file.close();
         fs.rmSync(dest, { force: true });
-        void downloadToFile(res.headers.location!, dest, onProgress).then(resolve, reject);
+        void downloadToFile(res.headers.location!, dest, onProgress, signal).then(resolve, reject);
         return;
       }
       if (res.statusCode !== 200) {
@@ -176,9 +177,12 @@ export async function downloadToFile(
         }
       });
       res.pipe(file);
-      file.on('finish', () => file.close(() => resolve()));
+      file.on('finish', () => file.close(() => { signal?.removeEventListener('abort', onAbort); resolve(); }));
     });
-    req.on('error', (e) => { file.close(); fs.rmSync(dest, { force: true }); reject(e); });
+    const onAbort = () => { req.destroy(new Error('cancelled')); };
+    if (signal?.aborted) { onAbort(); return; }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    req.on('error', (e) => { signal?.removeEventListener('abort', onAbort); file.close(); fs.rmSync(dest, { force: true }); reject(e); });
   });
 }
 

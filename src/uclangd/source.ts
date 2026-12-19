@@ -16,9 +16,9 @@ const SPARSE_DIRS = ['clang', 'clang-tools-extra', 'cmake', 'llvm', 'utils', 'th
 
 export type ProgressFn = (msg: string) => void;
 
-function run(cmd: string, args: string[], opts: { cwd?: string } = {}): Promise<string> {
+function run(cmd: string, args: string[], opts: { cwd?: string; signal?: AbortSignal } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { cwd: opts.cwd, timeout: 30 * 60 * 1000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(cmd, args, { cwd: opts.cwd, signal: opts.signal, timeout: 30 * 60 * 1000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error(`${cmd} ${args.slice(0, 3).join(' ')}… failed: ${(stderr || err.message).slice(0, 500)}`));
       else resolve(stdout);
     });
@@ -31,7 +31,7 @@ export function isCheckout(dir: string): boolean {
 }
 
 /** Download + extract a GitHub tarball for repo@ref. */
-async function fetchTarball(repo: string, ref: string, destDir: string, onProgress?: ProgressFn): Promise<void> {
+async function fetchTarball(repo: string, ref: string, destDir: string, onProgress?: ProgressFn, signal?: AbortSignal): Promise<void> {
   const url = `https://codeload.github.com/${repo}/tar.gz/refs/tags/${ref}`;
   onProgress?.(`Downloading ${repo}@${ref} (full tree, ~400 MB)…`);
   const { downloadToFile } = await import('../tools/portable');
@@ -39,13 +39,13 @@ async function fetchTarball(repo: string, ref: string, destDir: string, onProgre
   fs.rmSync(staging, { recursive: true, force: true });
   fs.mkdirSync(staging, { recursive: true });
   const archive = path.join(staging, 'src.tar.gz');
-  await downloadToFile(url, archive, onProgress);
+  await downloadToFile(url, archive, onProgress, signal);
   onProgress?.('Extracting source…');
   // Windows bsdtar cannot create symlinks (LLVM keeps them in test fixture
   // trees) and exits non-zero even though every required file extracted —
   // tolerate the failure and verify the checkout below instead.
   try {
-    await run('tar', ['-xzf', archive, '-C', staging]);
+    await run('tar', ['-xzf', archive, '-C', staging], { signal });
   } catch (e) {
     onProgress?.(`tar reported errors (usually harmless symlink fixtures): ${e instanceof Error ? e.message.slice(0, 140) : e}`);
   }
@@ -69,6 +69,7 @@ export async function ensureSource(
   destDir: string,
   opts: { repo?: string; ref?: string; preferGit?: boolean } = {},
   onProgress?: ProgressFn,
+  signal?: AbortSignal,
 ): Promise<{ path: string; method: 'existing' | 'git' | 'tarball' }> {
   const repo = opts.repo ?? UCLANGD_REPO;
   const ref = opts.ref ?? UCLANGD_REF;
@@ -90,8 +91,8 @@ export async function ensureSource(
     if (useGit) {
       onProgress?.(`Cloning ${repo}@${ref} (sparse, partial)…`);
       await run(git!, ['clone', '--filter=blob:none', '--no-checkout', '--branch', ref,
-        `https://github.com/${repo}.git`, staging]);
-      const gitIn = (args: string[]) => run(git!, args, { cwd: staging });
+        `https://github.com/${repo}.git`, staging], { signal });
+      const gitIn = (args: string[]) => run(git!, args, { cwd: staging, signal });
       await gitIn(['sparse-checkout', 'init', '--cone']);
       await gitIn(['sparse-checkout', 'set', ...SPARSE_DIRS]);
       await gitIn(['checkout']);
@@ -100,7 +101,7 @@ export async function ensureSource(
       return { path: destDir, method: 'git' };
     }
 
-    await fetchTarball(repo, ref, staging, onProgress);
+    await fetchTarball(repo, ref, staging, onProgress, signal);
     fs.rmSync(destDir, { recursive: true, force: true });
     fs.renameSync(staging, destDir);
     return { path: destDir, method: 'tarball' };
