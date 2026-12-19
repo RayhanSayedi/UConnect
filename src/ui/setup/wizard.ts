@@ -142,6 +142,9 @@ export class SetupWizard {
         } else {
           this.postProgress('cache: keeping build directory for faster rebuilds.');
         }
+        // ready is already true after a source build, so finishSetup()
+        // won't re-render — post the html ourselves to drop the card.
+        this.postHtml();
         if (!this.state.ready) await this.finishSetup();
         return;
       }
