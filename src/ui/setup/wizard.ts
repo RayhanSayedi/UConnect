@@ -166,7 +166,7 @@ export class SetupWizard {
             const res = await installUclangdArchive(p, uclangdInstallDir(platform), platform,
               (m) => { this.state.oprog = { pct: null, text: m }; this.postOprog(); });
             await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', res.clangdPath, vscode.ConfigurationTarget.Global);
-            this.state.notice = `Installed from ${path.basename(p)} → ${res.clangdPath}`;
+            this.state.notice = `Installed from ${path.basename(p)} → ${homeRel(res.clangdPath)}`;
           } catch (e) {
             this.state.notice = `Archive install failed: ${e instanceof Error ? e.message : e}`;
           } finally {
@@ -181,8 +181,8 @@ export class SetupWizard {
           await vscode.workspace.getConfiguration('uconnect').update(
             'uclangdPath', resolved ?? p, vscode.ConfigurationTarget.Global);
           this.state.notice = resolved
-            ? `uclangdPath set to ${resolved}`
-            : `uclangdPath set to ${p} — no clangd binary found there yet.`;
+            ? `uclangdPath set to ${homeRel(resolved)}`
+            : `uclangdPath set to ${homeRel(p)} — no clangd binary found there yet.`;
         }
         await this.markDone();
         this.postHtml();
@@ -533,7 +533,7 @@ export class SetupWizard {
     if (this.state.cleanItems) {
       const items = this.state.cleanItems;
       const rows = items.map((it) =>
-        `<label class="uc-clean-item"><input type="checkbox" class="uc-clean-check" data-path="${esc(it.path)}" checked> <code>${esc(it.path)}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></label>`).join('');
+        `<label class="uc-clean-item"><input type="checkbox" class="uc-clean-check" data-path="${esc(it.path)}" checked> <code>${esc(homeRel(it.path))}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></label>`).join('');
       return `<div class="uc-wrap">
   <h2>Clean all UConnect files</h2>
   <p class="uc-sub">Uncheck anything you want to keep. This permanently deletes the selected files:</p>
@@ -562,7 +562,7 @@ export class SetupWizard {
     // Card 1 — prebuilt download (recommended: no toolchain needed)
     cards.push(`<div class="uc-card${managedActive ? ' done' : ''}">
       <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
-      <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}${platform.isLinux ? '<br>Linux binaries need <strong>glibc ≥ 2.39</strong> (Ubuntu 24.04+, Fedora 40+, Arch) — older distros must use the source build.' : ''}</div>
+      <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(homeRel(installDir))}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}${platform.isLinux ? '<br>Linux binaries need <strong>glibc ≥ 2.39</strong> (Ubuntu 24.04+, Fedora 40+, Arch) — older distros must use the source build.' : ''}</div>
       ${managedActive ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
         this.state.busy === 'download'
           ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
@@ -574,7 +574,7 @@ export class SetupWizard {
     // Card 2 — source build
     cards.push(`<div class="uc-card">
       <div class="uc-card-head"><strong>Build UClangd from source</strong></div>
-      <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(installDir)}</code>.<br>Source + build cache (~20 GB): <code>${esc(srcDir)}</code></div>
+      <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(homeRel(installDir))}</code>.<br>Source + build cache (~20 GB): <code>${esc(homeRel(srcDir))}</code></div>
       ${detected && !this.state.busy ? '' :
         this.state.busy === 'build'
           ? `${oprogHtml}<div class="uc-card-status">Building…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel build</button></div>`
@@ -589,7 +589,7 @@ export class SetupWizard {
         • <strong>Install folder / extraction root</strong> — the folder containing <code>bin/</code> and <code>lib/</code> (e.g. an unzipped GitHub release, or <code>~/.local/share/uclangd</code>)<br>
         • <strong>Release archive</strong> — a downloaded <code>.zip</code>/<code>.tar.gz</code>; UConnect installs it for you<br><br>
         Select the folder, not the binary — UConnect needs the whole layout: <code>bin/</code> holds clangd, clangd-indexer and the clang driver, while <code>lib/</code> holds clang's resource headers. A lone binary without its sibling <code>lib/</code> won't work.</div>
-      <div class="uc-card-status">${cfg.uclangdPath ? esc(cfg.uclangdPath) : 'not set'}</div>
+      <div class="uc-card-status">${cfg.uclangdPath ? esc(homeRel(cfg.uclangdPath)) : 'not set'}</div>
       ${customActive ? '<div class="uc-card-status ok">✓ Custom path is the active backend</div>' : ''}
       <div class="uc-card-btns">
         <button class="uc-btn" data-action="pick-uclangd-path"${busy ? ' disabled' : ''}>Choose…</button>
@@ -808,6 +808,11 @@ function diskFreeGb(dir: string): number | null {
   } catch {
     return null;
   }
+}
+
+function homeRel(p: string): string {
+  const home = os.homedir();
+  return p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p;
 }
 
 function dirSizeBytes(p: string): number {
