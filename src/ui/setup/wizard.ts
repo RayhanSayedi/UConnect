@@ -527,12 +527,8 @@ export class SetupWizard {
     reqs.push(this.reqRow('Unreal project', !!snap?.project, snap?.project?.name ?? 'no .uproject found'));
     reqs.push(this.reqRow('Engine', !!snap?.engine, snap?.engine ? `UE ${snap.engine.version}` : 'none detected'));
     reqs.push(this.reqRow('Compilation DB', !!snap?.compDb, snap?.compDb ? `${snap.compDb.entryCount} TUs` : 'missing — generate via UBT'));
-    const uclangdOk = snap?.clangd?.kind === 'uclangd';
-    reqs.push(this.reqRow('UClangd', uclangdOk,
+    reqs.push(this.reqRow('UClangd', snap?.clangd?.kind === 'uclangd',
       snap?.clangd ? `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd)' : ''}` : 'not found — download a prebuilt, build from source, or set a custom path'));
-    if (!uclangdOk && uclangdReleaseAssetName(platform)) {
-      reqs.push(`<div class="uc-req" style="padding-left:22px"><button class="uc-btn" data-action="download-uclangd"${this.state.busy !== 'idle' ? ' disabled' : ''}>⬇ Download prebuilt UClangd</button></div>`);
-    }
 
     const tools: string[] = [];
     for (const [label, bin, alt] of [['cmake', 'cmake', null], ['ninja', 'ninja', 'ninja-build'], ['Python 3.8+', 'python3', 'python']] as const) {
