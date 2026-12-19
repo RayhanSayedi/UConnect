@@ -120,11 +120,27 @@ export async function extract(archive: string, destDir: string): Promise<void> {
   throw lastErr instanceof Error ? lastErr : new Error('archive extraction failed');
 }
 
+/** Structured download progress — pct/bytes plus avg speed and ETA estimate. */
+export interface DownloadProgress {
+  pct: number;
+  got: number;
+  total: number;
+  /** Average bytes/sec since the transfer started (0 until first byte). */
+  speedBps: number;
+  /** Seconds remaining at current average speed (null if total unknown). */
+  etaSec: number | null;
+}
+
 /** Download a URL to a file with optional progress callbacks. Exported for source.ts. */
-export async function downloadToFile(url: string, dest: string, onProgress?: (msg: string) => void): Promise<void> {
+export async function downloadToFile(
+  url: string,
+  dest: string,
+  onProgress?: (msg: string, info?: DownloadProgress) => void,
+): Promise<void> {
   const https = await import('https');
   await new Promise<void>((resolve, reject) => {
     const file = fs.createWriteStream(dest);
+    const t0 = Date.now();
     const req = https.get(url, { headers: { 'User-Agent': 'uconnect' } }, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         file.close();
@@ -143,9 +159,20 @@ export async function downloadToFile(url: string, dest: string, onProgress?: (ms
       let lastPct = -1;
       res.on('data', (chunk: Buffer) => {
         got += chunk.length;
-        if (total > 0 && onProgress) {
-          const pct = Math.floor((got / total) * 100);
-          if (pct !== lastPct) { lastPct = pct; onProgress(`${pct}%`); }
+        if (onProgress) {
+          const elapsed = Math.max(0.001, (Date.now() - t0) / 1000);
+          const speedBps = got / elapsed;
+          const etaSec = total > 0 ? Math.max(0, (total - got) / speedBps) : null;
+          const info: DownloadProgress = {
+            pct: total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : 0,
+            got, total, speedBps, etaSec,
+          };
+          if (total > 0 && info.pct !== lastPct) {
+            lastPct = info.pct;
+            onProgress(`${info.pct}%`, info);
+          } else if (total <= 0) {
+            onProgress(`${(got / 1048576).toFixed(1)} MB`, info);
+          }
         }
       });
       res.pipe(file);

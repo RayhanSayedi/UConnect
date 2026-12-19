@@ -25,6 +25,8 @@ export interface ViewState {
     doneChunks?: number; totalChunks?: number;
     currentChunk?: string | null; chunkDone?: number; chunkTotal?: number;
   } | null;
+  /** clangd-indexer binary resolvable — engine index controls need it. */
+  engineIndexerAvailable: boolean;
   /** Latest clangd workDone progress (indexing etc.) — mirrored into the Hub. */
   clangdProgress: { title?: string; message?: string; percentage?: number; kind: string; etaMs?: number } | null;
   /** Dashboard action ids currently busy (build-editor, launch-editor, …). */

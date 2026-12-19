@@ -270,8 +270,15 @@ export class UConnectPanelProvider implements vscode.TreeDataProvider<PanelItem>
       tool('Regenerate Generated Headers (UHT)', 'uconnect.regenerateGeneratedHeaders', undefined, 'sync'),
     ];
     if (eib) {
-      items.push(tool(eib.paused ? 'Resume Engine Index' : 'Pause Engine Index', eib.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex', undefined, eib.paused ? 'debug-continue' : 'debug-pause'));
-      items.push(tool('Stop Engine Index', 'uconnect.stopEngineIndex', undefined, 'debug-stop'));
+      if (s.engineIndexerAvailable) {
+        items.push(tool(eib.paused ? 'Resume Engine Index' : 'Pause Engine Index', eib.paused ? 'uconnect.resumeEngineIndex' : 'uconnect.pauseEngineIndex', undefined, eib.paused ? 'debug-continue' : 'debug-pause'));
+        items.push(tool('Stop Engine Index', 'uconnect.stopEngineIndex', undefined, 'debug-stop'));
+      } else {
+        // No clangd-indexer → controls can't run; show them inert with an explanation.
+        const tip = 'Requires clangd-indexer — install UClangd via Setup first';
+        items.push(new PanelItem(eib.paused ? 'Resume Engine Index' : 'Pause Engine Index', vscode.TreeItemCollapsibleState.None, { type: 'status' }, { tooltip: tip, icon: new vscode.ThemeIcon(eib.paused ? 'debug-continue' : 'debug-pause') }));
+        items.push(new PanelItem('Stop Engine Index', vscode.TreeItemCollapsibleState.None, { type: 'status' }, { tooltip: tip, icon: new vscode.ThemeIcon('debug-stop') }));
+      }
     } else {
       items.push(tool('Build Engine Index', 'uconnect.buildEngineIndex', undefined, 'database'));
     }

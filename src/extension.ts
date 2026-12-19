@@ -126,11 +126,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let dbRefreshRestartTimer: NodeJS.Timeout | null = null;
   let lastEditAt = 0;
 
+  const resolveIndexerPath = () =>
+    findClangdIndexer(
+      snapshot?.clangd?.path ?? null, getConfig().clangdIndexerPath, managedIndexerDir, getPlatform(),
+    );
+
   const getState = (): ViewState => ({
     snapshot,
     clangdState: clangdManager.getState().state,
     clangdError: clangdManager.getState().lastError,
     uclangdInfo: clangdManager.getUclangdInfo(),
+    engineIndexerAvailable: resolveIndexerPath() !== null,
     isBuilding,
     buildConfiguration: getConfig().buildConfiguration,
     buildingTarget,
@@ -358,13 +364,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     (() => {
       const registryDir = context.globalStorageUri.fsPath;
 
-      const resolveIndexer = () => {
-        const config = getConfig();
-        const platform = getPlatform();
-        return findClangdIndexer(
-          snapshot?.clangd?.path ?? null, config.clangdIndexerPath, managedIndexerDir, platform,
-        );
-      };
+      const resolveIndexer = resolveIndexerPath;
 
       const timer = setInterval(() => {
         void (async () => {

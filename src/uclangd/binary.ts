@@ -4,7 +4,7 @@ import * as https from 'https';
 import { execFileSync } from 'child_process';
 import { Logger } from '../core/logger';
 import { PlatformInfo } from '../platform/paths';
-import { downloadToFile, extract } from '../tools/portable';
+import { downloadToFile, extract, DownloadProgress } from '../tools/portable';
 
 const log = new Logger('uclangd.binary');
 
@@ -120,6 +120,7 @@ export async function downloadUclangd(
   info: PlatformInfo,
   installDir: string,
   onProgress?: (msg: string) => void,
+  onDlProgress?: (info: DownloadProgress) => void,
 ): Promise<UclangdDownloadResult> {
   const { url, tag, assetName } = await resolveUclangdRelease(info);
   log.info(`Downloading UClangd ${tag} asset ${assetName}`);
@@ -131,7 +132,10 @@ export async function downloadUclangd(
   try {
     const archive = path.join(staging, assetName);
     onProgress?.('download: fetching archive…');
-    await downloadToFile(url, archive, (pct) => onProgress?.(`download: ${pct}`));
+    await downloadToFile(url, archive, (pct, info) => {
+      onProgress?.(`download: ${pct}`);
+      if (info) onDlProgress?.(info);
+    });
     onProgress?.('download: extracting…');
     const payload = path.join(staging, 'payload');
     await extract(archive, payload);

@@ -6,7 +6,7 @@ import { ViewState } from '../state';
 import { createLogger } from '../../core/logger';
 import { getConfig, onConfigChanged } from '../../core/config';
 import { getPlatform } from '../../platform/paths';
-import { whichOnPath } from '../../tools/portable';
+import { whichOnPath, findCacheTool, DownloadProgress } from '../../tools/portable';
 import { buildUclangd, uclangdInstallDir, findVcvars64 } from '../../uclangd/build/runner';
 import { downloadUclangd, uclangdReleaseAssetName } from '../../uclangd/binary';
 import { resolveBundledCompiler } from '../../unreal/engine';
@@ -32,6 +32,8 @@ interface WizardState {
   cachePromptBuildDir: string | null;
   /** Set after any successful install — show the restart prompt. */
   ready: boolean;
+  /** Live operation progress (download %/ETA, ninja edge count) for the bar. */
+  oprog: { pct: number | null; text: string } | null;
 }
 
 /**
@@ -42,7 +44,7 @@ interface WizardState {
 export class SetupWizard {
   private panel: vscode.WebviewPanel | null = null;
   private buildAbort: AbortController | null = null;
-  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false };
+  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null };
   private configSub: vscode.Disposable | null = null;
 
   constructor(private readonly deps: SetupDeps) {}
@@ -151,6 +153,8 @@ export class SetupWizard {
     this.state.buildLog = [];
     this.state.notice = null;
     this.state.ready = false;
+    this.state.oprog = { pct: null, text: 'resolving release…' };
+    this.postOprog();
     this.buildAbort = new AbortController();
     this.postHtml();
 
@@ -158,10 +162,19 @@ export class SetupWizard {
       this.state.buildLog.push(m);
       if (this.state.buildLog.length > 200) this.state.buildLog.shift();
       this.postProgress(m);
+      this.setOprogText(m);
+    };
+
+    const onDl = (info: DownloadProgress) => {
+      const parts = [`${info.pct}%`];
+      if (info.total > 0) parts.push(`${fmtBytes(info.got)} / ${fmtBytes(info.total)}`);
+      if (info.speedBps > 0) parts.push(`${fmtBytes(info.speedBps)}/s`);
+      if (info.etaSec !== null && info.etaSec > 5) parts.push(`ETA ~${fmtDur(info.etaSec)}`);
+      this.setOprog(info.pct, parts.join(' · '));
     };
 
     try {
-      const result = await downloadUclangd(platform, installDir, push);
+      const result = await downloadUclangd(platform, installDir, push, onDl);
       this.state.notice = `UClangd ${result.tag} installed: ${result.clangdPath}`;
       await this.finishSetup();
     } catch (e) {
@@ -171,6 +184,7 @@ export class SetupWizard {
     } finally {
       this.state.busy = 'idle';
       this.buildAbort = null;
+      this.state.oprog = null;
       this.postHtml();
     }
   }
@@ -197,13 +211,34 @@ export class SetupWizard {
     this.state.buildLog = [];
     this.state.notice = null;
     this.state.ready = false;
+    this.state.oprog = { pct: null, text: 'starting…' };
+    this.postOprog();
     this.buildAbort = new AbortController();
     this.postHtml();
 
+    // Ninja prints "[done/total] …" — parse it for the bar; estimate ETA
+    // from elapsed time since the first edge count appeared.
+    let ninjaStart: number | null = null;
+    let ninjaDone = 0;
+    let ninjaTotal = 0;
     const push = (m: string) => {
       this.state.buildLog.push(m);
       if (this.state.buildLog.length > 200) this.state.buildLog.shift();
       this.postProgress(m);
+      const edge = /\[(\d+)\/(\d+)\]/.exec(m);
+      if (edge) {
+        ninjaDone = Number(edge[1]);
+        ninjaTotal = Number(edge[2]);
+        ninjaStart ??= Date.now();
+        const elapsed = (Date.now() - ninjaStart) / 1000;
+        const frac = ninjaTotal > 0 ? ninjaDone / ninjaTotal : 0;
+        const etaSec = frac > 0.02 && elapsed > 10 ? (elapsed * (1 - frac)) / frac : null;
+        const pct = ninjaTotal > 0 ? Math.min(99, Math.floor(frac * 100)) : null;
+        const eta = etaSec !== null && etaSec > 30 ? ` · ETA ~${fmtDur(etaSec)}` : '';
+        this.setOprog(pct, `${pct !== null ? pct + '% · ' : ''}${ninjaDone}/${ninjaTotal}${eta} · ${m.replace(/^build:\s*/, '').slice(0, 120)}`);
+      } else {
+        this.setOprogText(m);
+      }
     };
 
     try {
@@ -227,6 +262,7 @@ export class SetupWizard {
     } finally {
       this.state.busy = 'idle';
       this.buildAbort = null;
+      this.state.oprog = null;
       this.postHtml();
     }
   }
@@ -268,6 +304,26 @@ export class SetupWizard {
     }
   }
 
+  /** Update the operation progress bar (pct null = indeterminate). */
+  private setOprog(pct: number | null, text: string): void {
+    this.state.oprog = { pct, text };
+    this.postOprog();
+  }
+
+  /** Keep the bar text on the latest status line without touching pct. */
+  private setOprogText(text: string): void {
+    if (this.state.oprog) this.setOprog(this.state.oprog.pct, text);
+  }
+
+  private postOprog(): void {
+    const o = this.state.oprog;
+    if (this.panel && o) {
+      try {
+        void this.panel.webview.postMessage({ type: 'oprog', pct: o.pct, text: o.text });
+      } catch { /* panel gone */ }
+    }
+  }
+
   // ------------------------------------------------------------------
   // Rendering (server-side)
   // ------------------------------------------------------------------
@@ -293,6 +349,9 @@ export class SetupWizard {
     }
     const comp = this.compilerStatus(platform, s.snapshot?.engine?.rootPath ?? null);
     tools.push(this.reqRow('C++ compiler', comp.ok, comp.detail));
+    const cacheTool = findCacheTool(platform);
+    tools.push(this.reqRow('Compiler cache', true,
+      cacheTool ? `${cacheTool} — optional, cuts rebuild time` : 'none found (sccache/ccache) — optional; install for faster rebuilds'));
     const freeGb = diskFreeGb(platform.isWindows ? home : '/');
     tools.push(this.reqRow('Disk space', freeGb === null || freeGb > 20, freeGb === null ? 'need ~20 GB free for source + build' : `${freeGb.toFixed(0)} GB free — need ~20 GB`));
 
@@ -308,7 +367,7 @@ export class SetupWizard {
     // Card 1 — prebuilt download (recommended: no toolchain needed)
     cards.push(`<div class="uc-card${detected ? ' done' : ''}">
       <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
-      <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}</div>
+      <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}${platform.isLinux ? '<br>Linux binaries need <strong>glibc ≥ 2.39</strong> (Ubuntu 24.04+, Fedora 40+, Arch) — older distros must use the source build.' : ''}</div>
       ${detected ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
         this.state.busy === 'download'
           ? `<div class="uc-card-status">Downloading…</div><button class="uc-btn" data-action="cancel-build">Cancel</button>`
@@ -350,6 +409,9 @@ export class SetupWizard {
 
     // Always render the log container — progress messages arriving before the
     // next full html repost would otherwise be dropped silently.
+    const oprogHtml = this.state.oprog
+      ? `<div class="uc-oprog" id="uc-oprog"><div class="uc-oprog-bar"><div class="uc-oprog-fill"${this.state.oprog.pct !== null ? ` style="width:${this.state.oprog.pct}%"` : ''}></div></div><div class="uc-oprog-text">${esc(this.state.oprog.text)}</div></div>`
+      : '';
     const logHtml = `<div class="uc-log">${this.state.buildLog.map((l) => esc(l)).join('<br>')}</div>`;
 
     return `<div class="uc-wrap">
@@ -362,6 +424,7 @@ export class SetupWizard {
       <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}</div>
     <div class="uc-col"><h3>clangd backend</h3>${cards.join('')}</div>
   </div>
+  ${oprogHtml}
   ${logHtml}
   <h3 class="uc-mt">Engine Indexing <span class="uc-hint">— optional, not required</span></h3>
   <div class="uc-card">
@@ -444,6 +507,12 @@ export class SetupWizard {
   .uc-btn.primary:hover { background: var(--vscode-button-hoverBackground); }
   .uc-log { margin-top: 14px; max-height: 180px; overflow-y: auto; background: var(--vscode-textCodeBlock-background, rgba(0,0,0,.15)); border-radius: 6px; padding: 10px 12px; font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-all; }
   .uc-log:empty { display: none; }
+  .uc-oprog { margin-top: 14px; }
+  .uc-oprog-bar { height: 6px; border-radius: 3px; background: var(--vscode-textCodeBlock-background, rgba(0,0,0,.2)); overflow: hidden; }
+  .uc-oprog-fill { height: 100%; width: 0%; border-radius: 3px; background: var(--vscode-progressBar-background, #0e70c0); transition: width .3s ease; }
+  .uc-oprog-fill.indet { width: 30% !important; animation: uc-slide 1.2s ease-in-out infinite; }
+  @keyframes uc-slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+  .uc-oprog-text { margin-top: 5px; font-size: 11.5px; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); word-break: break-all; }
   .uc-foot { margin-top: 18px; display: flex; align-items: center; gap: 12px; }
 </style>
 </head>
@@ -465,6 +534,17 @@ window.addEventListener('message', (ev) => {
   } else if (m.type === 'progress') {
     const log = document.querySelector('.uc-log');
     if (log) { log.innerHTML += (log.innerHTML ? '<br>' : '') + m.line.replace(/&/g,'&amp;').replace(/</g,'&lt;'); log.scrollTop = log.scrollHeight; }
+  } else if (m.type === 'oprog') {
+    const bar = document.getElementById('uc-oprog');
+    if (bar) {
+      const fill = bar.querySelector('.uc-oprog-fill');
+      if (fill) {
+        if (m.pct === null || m.pct === undefined) { fill.classList.add('indet'); fill.style.width = '30%'; }
+        else { fill.classList.remove('indet'); fill.style.width = m.pct + '%'; }
+      }
+      const txt = bar.querySelector('.uc-oprog-text');
+      if (txt) txt.textContent = m.text;
+    }
   }
 });
 vscode.postMessage({ type: 'ready' });
@@ -472,6 +552,19 @@ vscode.postMessage({ type: 'ready' });
 </body>
 </html>`;
   }
+}
+
+function fmtBytes(n: number): string {
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB`;
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${Math.round(n)} B`;
+}
+
+function fmtDur(sec: number): string {
+  if (sec < 60) return `${Math.round(sec)}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+  return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
 }
 
 function diskFreeGb(dir: string): number | null {

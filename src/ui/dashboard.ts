@@ -619,9 +619,19 @@ function render() {
   html += '</div>';
   html += '<div class="uc-tool-group">Indexing &amp; Generated Code</div><div class="uc-tools">';
   if (eib) {
-    html += '<button class="uc-btn uc-btn-ring" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
-      icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume Engine Index' : 'Pause Engine Index') + '</button>';
-    html += '<button class="uc-btn uc-btn-ring danger" data-action="engine-index-build" title="Discard ALL chunks and rebuild the engine index from scratch">' + icon('refresh') + 'Rebuild Engine Index</button>';
+    // Pause/resume/rebuild need the clangd-indexer binary — without UClangd
+    // (or any indexer) the on-disk build state is resumable-looking but the
+    // controls can't do anything, so render them disabled with an explanation.
+    if (s.engineIndexerAvailable) {
+      html += '<button class="uc-btn uc-btn-ring" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
+        icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume Engine Index' : 'Pause Engine Index') + '</button>';
+      html += '<button class="uc-btn uc-btn-ring danger" data-action="engine-index-build" title="Discard ALL chunks and rebuild the engine index from scratch">' + icon('refresh') + 'Rebuild Engine Index</button>';
+    } else {
+      const noIdxTip = 'Requires clangd-indexer — install UClangd via Setup first';
+      html += '<button class="uc-btn uc-btn-ring" disabled title="' + esc(noIdxTip) + '">' +
+        icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume Engine Index' : 'Pause Engine Index') + '</button>';
+      html += '<button class="uc-btn uc-btn-ring danger" disabled title="' + esc(noIdxTip) + '">' + icon('refresh') + 'Rebuild Engine Index</button>';
+    }
   } else {
     html += '<button class="uc-btn" data-action="engine-index-build">' + icon('database') + (ei && ei.state === 'ready' ? 'Rebuild Engine Index' : 'Build Engine Index') + '</button>';
   }
