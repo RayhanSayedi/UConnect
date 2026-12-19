@@ -136,6 +136,9 @@ export class SetupWizard {
         this.postHtml();
         return;
       }
+      case 'open-release':
+        await vscode.env.openExternal(vscode.Uri.parse('https://github.com/RayhanSayedi/UClangd/releases/tag/uclangd-latest'));
+        return;
       case 'skip':
         await this.markDone();
         this.panel?.dispose();
@@ -364,15 +367,19 @@ export class SetupWizard {
     const { destDir: srcDir } = this.sourceDirInfo();
 
     const cards: string[] = [];
+    // Operation progress widget — rendered inside whichever card is busy.
+    const oprogHtml = this.state.oprog
+      ? `<div class="uc-oprog" id="uc-oprog"><div class="uc-oprog-bar"><div class="uc-oprog-fill"${this.state.oprog.pct !== null ? ` style="width:${this.state.oprog.pct}%"` : ''}></div></div><div class="uc-oprog-text">${esc(this.state.oprog.text)}</div></div>`
+      : '';
     // Card 1 — prebuilt download (recommended: no toolchain needed)
     cards.push(`<div class="uc-card${detected ? ' done' : ''}">
       <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
       <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}${platform.isLinux ? '<br>Linux binaries need <strong>glibc ≥ 2.39</strong> (Ubuntu 24.04+, Fedora 40+, Arch) — older distros must use the source build.' : ''}</div>
       ${detected ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
         this.state.busy === 'download'
-          ? `<div class="uc-card-status">Downloading…</div><button class="uc-btn" data-action="cancel-build">Cancel</button>`
+          ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
           : dlAsset
-            ? `<button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>Download &amp; Install</button>`
+            ? `<div class="uc-card-btns"><button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>Download &amp; Install</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
             : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>'}
     </div>`);
 
@@ -382,7 +389,7 @@ export class SetupWizard {
       <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(installDir)}</code>.<br>Source + build cache (~20 GB): <code>${esc(srcDir)}</code></div>
       ${detected && !this.state.busy ? '' :
         this.state.busy === 'build'
-          ? `<div class="uc-card-status">Building…</div><button class="uc-btn" data-action="cancel-build">Cancel build</button>`
+          ? `${oprogHtml}<div class="uc-card-status">Building…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel build</button></div>`
           : `<button class="uc-btn" data-action="build-uclangd"${busy || !comp.ok ? ' disabled' : ''}>Build UClangd</button>`}
       ${!comp.ok ? `<div class="uc-card-status">${esc(comp.detail)}</div>` : ''}
     </div>`);
@@ -409,9 +416,6 @@ export class SetupWizard {
 
     // Always render the log container — progress messages arriving before the
     // next full html repost would otherwise be dropped silently.
-    const oprogHtml = this.state.oprog
-      ? `<div class="uc-oprog" id="uc-oprog"><div class="uc-oprog-bar"><div class="uc-oprog-fill"${this.state.oprog.pct !== null ? ` style="width:${this.state.oprog.pct}%"` : ''}></div></div><div class="uc-oprog-text">${esc(this.state.oprog.text)}</div></div>`
-      : '';
     const logHtml = `<div class="uc-log">${this.state.buildLog.map((l) => esc(l)).join('<br>')}</div>`;
 
     return `<div class="uc-wrap">
@@ -505,7 +509,7 @@ export class SetupWizard {
   .uc-btn:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.25)); }
   .uc-btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   .uc-btn.primary:hover { background: var(--vscode-button-hoverBackground); }
-  .uc-log { margin-top: 14px; max-height: 180px; overflow-y: auto; background: var(--vscode-textCodeBlock-background, rgba(0,0,0,.15)); border-radius: 6px; padding: 10px 12px; font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-all; }
+  .uc-log { margin-top: 14px; max-height: 340px; overflow-y: auto; background: var(--vscode-textCodeBlock-background, rgba(0,0,0,.15)); border-radius: 6px; padding: 10px 12px; font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-all; }
   .uc-log:empty { display: none; }
   .uc-oprog { margin-top: 14px; }
   .uc-oprog-bar { height: 6px; border-radius: 3px; background: var(--vscode-textCodeBlock-background, rgba(0,0,0,.2)); overflow: hidden; }

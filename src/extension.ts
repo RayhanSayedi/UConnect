@@ -700,9 +700,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // clangd's own startup is async — the remaining delay is just the dominant
   // preamble build, which no setting can avoid.
   setTimeout(async () => {
+    // Refresh independently — a failed env scan must not suppress the setup
+    // wizard (the whole point of first run is that detection may be broken).
     try {
       await refresh();
-      const snap = snapshot;
+    } catch (e) {
+      logger.error('initial environment refresh failed', e);
+    }
+    const snap = snapshot;
+    try {
       if (snap?.clangd && snap.compDb) {
         await clangdManager.start({
           clangd: snap.clangd,
@@ -713,16 +719,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       } else {
         logger.info('clangd auto-start skipped', { clangd: !!snap?.clangd, compDb: !!snap?.compDb });
       }
-      // First run: offer the setup wizard (UClangd etc.) — but only when a
-      // clangd backend is actually missing. A detected UClangd (or any
-      // configured backend) means setup needs no attention, so don't
-      // re-open on every reload just because the wizard was never finished.
-      const needsBackend = !snap?.clangd || snap.clangd.kind !== 'uclangd';
-      if (!SetupWizard.isDone(context) && needsBackend) {
-        setupWizard.show();
-      }
     } catch (e) {
       logger.error('clangd auto-start failed', e);
+    }
+    // First run: offer the setup wizard (UClangd etc.) — but only when a
+    // clangd backend is actually missing. A detected UClangd (or any
+    // configured backend) means setup needs no attention, so don't
+    // re-open on every reload just because the wizard was never finished.
+    const needsBackend = !snap?.clangd || snap.clangd.kind !== 'uclangd';
+    if (!SetupWizard.isDone(context) && needsBackend) {
+      setupWizard.show();
     }
   }, 1000);
 
