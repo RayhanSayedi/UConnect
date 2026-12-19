@@ -137,7 +137,6 @@ export class SetupWizard {
         // both files and folders reliably on every platform.
         const kind = await vscode.window.showQuickPick([
           { label: 'Install folder / extraction root', detail: 'Folder containing bin/ and lib/ — e.g. ~/.local/share/uclangd or an unzipped GitHub release', pick: 'dir' },
-          { label: 'clangd binary', detail: 'The clangd/uclangd executable itself', pick: 'bin' },
           { label: 'Release archive', detail: 'Downloaded .zip / .tar.gz — UConnect installs it for you', pick: 'arc' },
         ], { placeHolder: 'What are you pointing UConnect at?' });
         if (!kind) { this.postHtml(); return; }
@@ -146,8 +145,6 @@ export class SetupWizard {
         let p: string | undefined;
         if (kind.pick === 'dir') {
           p = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, title: 'Select the UClangd install folder (contains bin/ and lib/)' }))?.[0]?.fsPath;
-        } else if (kind.pick === 'bin') {
-          p = (await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectFolders: false, title: 'Select the clangd/uclangd binary' }))?.[0]?.fsPath;
         } else {
           p = (await vscode.window.showOpenDialog({
             canSelectFiles: true, canSelectFolders: false,
@@ -590,9 +587,8 @@ export class SetupWizard {
       <div class="uc-card-head"><strong>Custom UClangd path</strong></div>
       <div class="uc-card-desc">Point at a UClangd <strong>you installed yourself</strong>. Choose… asks what you're selecting:<br>
         • <strong>Install folder / extraction root</strong> — the folder containing <code>bin/</code> and <code>lib/</code> (e.g. an unzipped GitHub release, or <code>~/.local/share/uclangd</code>)<br>
-        • <strong>clangd binary</strong> — the executable itself<br>
         • <strong>Release archive</strong> — a downloaded <code>.zip</code>/<code>.tar.gz</code>; UConnect installs it for you<br><br>
-        The <code>lib/</code> folder is required — it holds clang's resource headers. Keep it next to <code>bin/</code>; don't point at a lone binary whose <code>lib/</code> was moved away.</div>
+        Select the folder, not the binary — UConnect needs the whole layout: <code>bin/</code> holds clangd, clangd-indexer and the clang driver, while <code>lib/</code> holds clang's resource headers. A lone binary without its sibling <code>lib/</code> won't work.</div>
       <div class="uc-card-status">${cfg.uclangdPath ? esc(cfg.uclangdPath) : 'not set'}</div>
       ${customActive ? '<div class="uc-card-status ok">✓ Custom path is the active backend</div>' : ''}
       <div class="uc-card-btns">
