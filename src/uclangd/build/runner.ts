@@ -268,6 +268,10 @@ export async function buildUclangd(
     fs.cpSync(clangLibSrc, path.join(installDir, 'lib', 'clang'), { recursive: true });
   }
   const clangdPath = path.join(binDir, `clangd${platform.exeSuffix}`);
+  // Ship the license text with the install — Apache-2.0 requires it to
+  // accompany binary distributions.
+  const licSrc = path.join(srcDir, 'LICENSE.TXT');
+  if (fs.existsSync(licSrc)) fs.copyFileSync(licSrc, path.join(installDir, 'LICENSE.TXT'));
   onProgress?.(`done: ${clangdPath}`);
   writeInstallStamp(installDir, { method: 'source', at: new Date().toISOString() });
 

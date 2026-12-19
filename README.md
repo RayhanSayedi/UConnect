@@ -117,3 +117,9 @@ Integration tests against the real fixture run with:
 ```bash
 UCONNECT_PROBE=/path/to/project npx vitest run
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE). UClangd, the clangd backend this extension
+installs and drives, is a separate project licensed under Apache-2.0 with
+LLVM Exceptions (see the UClangd repository's `LICENSE.TXT`).
