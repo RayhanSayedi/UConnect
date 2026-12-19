@@ -41,6 +41,8 @@ interface WizardState {
   update: UclangdUpdateInfo | null;
   /** Actual size of the build dir after a source build (for the cache prompt). */
   cacheSizeBytes?: number;
+  /** Size of the whole UConnect data dir (~/.local/share/uconnect). */
+  dataDirBytes?: number;
 }
 
 interface CleanItem {
@@ -58,7 +60,7 @@ interface CleanItem {
 export class SetupWizard {
   private panel: vscode.WebviewPanel | null = null;
   private buildAbort: AbortController | null = null;
-  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null, cleanItems: null, update: null, cacheSizeBytes: undefined };
+  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null, cleanItems: null, update: null, cacheSizeBytes: undefined, dataDirBytes: undefined };
   private configSub: vscode.Disposable | null = null;
 
   constructor(private readonly deps: SetupDeps) {}
@@ -122,10 +124,16 @@ export class SetupWizard {
         this.buildAbort?.abort();
         return;
       case 'keep-cache':
-      case 'drop-cache': {
+      case 'drop-cache':
+      case 'drop-data': {
         const buildDir = this.state.cachePromptBuildDir;
         this.state.cachePromptBuildDir = null;
-        if (id === 'drop-cache' && buildDir) {
+        if (id === 'drop-data') {
+          const dataDir = uconnectDataDir();
+          this.postProgress(`cache: deleting UConnect data dir ${dataDir}…`);
+          fs.rmSync(dataDir, { recursive: true, force: true });
+          this.state.notice = 'UConnect data dir deleted — portable tools and any managed source checkout will be re-fetched on the next build.';
+        } else if (id === 'drop-cache' && buildDir) {
           this.postProgress('cache: deleting build directory…');
           fs.rmSync(buildDir, { recursive: true, force: true });
         } else {
@@ -273,7 +281,7 @@ export class SetupWizard {
       'Backend removed — must be re-downloaded or rebuilt via Setup.',
     );
     add(
-      path.join(home, '.local', 'share', 'uconnect'),
+      uconnectDataDir(),
       'UConnect data dir (portable cmake/ninja/python, UClangd source checkout + build cache)',
       'Source builds restart from scratch (hours).',
     );
@@ -435,6 +443,7 @@ export class SetupWizard {
       // the real footprint instead of a guess.
       this.state.cachePromptBuildDir = result.buildDir;
       this.state.cacheSizeBytes = dirSizeBytes(result.buildDir);
+      this.state.dataDirBytes = dirSizeBytes(uconnectDataDir());
       // A successful build is a completed install — surface the restart
       // prompt now; the cache question renders alongside it.
       await this.finishSetup();
@@ -645,12 +654,18 @@ export class SetupWizard {
 
     // Build-cache prompt after a successful source build.
     if (this.state.cachePromptBuildDir) {
+      const buildSize = this.state.cacheSizeBytes ? fmtBytes(this.state.cacheSizeBytes) : '~5 GB';
+      const dataSize = this.state.dataDirBytes ? fmtBytes(this.state.dataDirBytes) : '';
+      // Only offer whole-dir deletion when the build cache actually lives
+      // inside it — a build from ~/Programs/UClangd keeps its objects there.
+      const buildInDataDir = path.resolve(this.state.cachePromptBuildDir).startsWith(path.resolve(uconnectDataDir()) + path.sep);
       cards.push(`<div class="uc-card">
         <div class="uc-card-head"><strong>Build cache</strong></div>
-        <div class="uc-card-desc">The CMake build directory (${this.state.cacheSizeBytes ? `${fmtBytes(this.state.cacheSizeBytes)} of objects` : '~5 GB of objects'}) can be kept for fast incremental rebuilds, or deleted to save disk. The source checkout is kept either way.</div>
+        <div class="uc-card-desc">The CMake build directory (${buildSize} of objects) can be kept for fast incremental rebuilds, or deleted to save disk. The source checkout is kept either way.${buildInDataDir ? `<br><br>Or delete the whole UConnect data dir${dataSize ? ` (${dataSize})` : ''} — portable tools + managed source checkout + build cache. Everything re-downloads on the next build, but the next source build starts from scratch.` : ''}</div>
         <div class="uc-card-btns">
           <button class="uc-btn primary" data-action="keep-cache">Keep build cache</button>
           <button class="uc-btn" data-action="drop-cache">Delete build dir</button>
+          ${buildInDataDir ? '<button class="uc-btn" data-action="drop-data">Delete UConnect data</button>' : ''}
         </div>
       </div>`);
     }
@@ -846,6 +861,11 @@ function diskFreeGb(dir: string): number | null {
   } catch {
     return null;
   }
+}
+
+/** Shared UConnect data dir — portable tools, managed source, build cache. */
+function uconnectDataDir(): string {
+  return path.join(os.homedir(), '.local', 'share', 'uconnect');
 }
 
 function homeRel(p: string): string {
