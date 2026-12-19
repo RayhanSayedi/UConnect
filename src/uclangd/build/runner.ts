@@ -219,10 +219,12 @@ export async function buildUclangd(
     onLine: (l) => { if (/error|warning: CMake/i.test(l)) onProgress?.(`configure: ${l.slice(0, 160)}`); },
   });
 
-  // Phase: build clangd + clangd-indexer (indexer powers the engine static index).
-  onProgress?.('build: ninja clangd clangd-indexer (first build can take 30–60 min)…');
+  // Phase: build clangd + clangd-indexer + clang driver. The indexer powers
+  // the engine static index; clang generates the shared PCHs clangd consumes
+  // (without it ensureSharedPchs has no driver and stale PCHs break AST loads).
+  onProgress?.('build: ninja clangd clangd-indexer clang (first build can take 30–60 min)…');
   let lastLine = '';
-  const ninjaArgs = ['-C', buildDir, 'clangd', 'clangd-indexer'];
+  const ninjaArgs = ['-C', buildDir, 'clangd', 'clangd-indexer', 'clang'];
   const bldStep = wrap('build.cmd', tools.ninja, ninjaArgs);
   await runStep(bldStep.cmd, bldStep.args, {
     signal: opts.signal,
@@ -249,6 +251,15 @@ export async function buildUclangd(
   if (fs.existsSync(indexerSrc)) {
     fs.copyFileSync(indexerSrc, path.join(binDir, `clangd-indexer${platform.exeSuffix}`));
     indexerPath = path.join(binDir, `clangd-indexer${platform.exeSuffix}`);
+  }
+  // clang driver — needed by ensureSharedPchs to (re)generate .pch files.
+  // build/bin/clang is a symlink to clang-<ver> on unix; copyFileSync
+  // dereferences it so installDir/bin/clang is a real binary.
+  const clangSrc = path.join(buildDir, 'bin', `clang${platform.exeSuffix}`);
+  if (fs.existsSync(clangSrc)) {
+    fs.copyFileSync(clangSrc, path.join(binDir, `clang${platform.exeSuffix}`));
+  } else {
+    onProgress?.('warn: clang driver not found in build output — PCH generation disabled');
   }
   const clangLibSrc = path.join(buildDir, 'lib', 'clang');
   if (fs.existsSync(clangLibSrc)) {
