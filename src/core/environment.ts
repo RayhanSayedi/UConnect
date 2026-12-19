@@ -238,7 +238,7 @@ export async function buildEnvSnapshot(
   let compDb = null;
   let compDbRefreshed = false;
   let rspDir: string | null = null;
-  const uclangdClang = workspace.platform ? findUclangdClang(workspace.platform) : null;
+  const uclangdClang = workspace.platform ? findUclangdClang(workspace.platform, config.uclangdPath) : null;
   let uclangdClangMtime = 0;
   try { uclangdClangMtime = uclangdClang ? fs.statSync(uclangdClang).mtimeMs : 0; } catch { /* ignore */ }
   if (project) {

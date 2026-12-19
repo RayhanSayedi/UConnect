@@ -646,7 +646,7 @@ function render() {
   html += '</div>';
   html += '<div class="uc-tool-group">General</div><div class="uc-tools">';
   html += '<button class="uc-btn" data-action="refresh">' + icon('refresh') + 'Refresh</button>';
-  html += '<button class="uc-btn' + attn + '" data-action="open-setup" title="' + (noUclangd ? 'UClangd not found — open Setup to install it' : 'Open UConnect Setup') + '">' + icon('gear') + 'Setup</button>';
+  html += '<button class="uc-btn' + (noUclangd ? ' uc-btn-ring uc-attention' : '') + '" data-action="open-setup" title="' + (noUclangd ? 'UClangd not found — open Setup to install it' : 'Open UConnect Setup') + '">' + icon('gear') + 'Setup</button>';
   html += '<button class="uc-btn" data-action="open-logs">' + icon('output') + 'Logs</button>';
   html += '<button class="uc-btn" data-action="open-settings">' + icon('settings-gear') + 'Settings</button>';
   html += '</div></div>'; // last .uc-tools + .uc-body

@@ -133,47 +133,61 @@ export class SetupWizard {
         await vscode.commands.executeCommand('workbench.action.reloadWindow');
         return;
       case 'pick-uclangd-path': {
-        const picked = await vscode.window.showOpenDialog({
-          canSelectFiles: true, canSelectFolders: true, canSelectMany: false,
-          title: 'Select UClangd — the clangd binary, its bin/ folder, the install folder (containing bin/), or a downloaded .zip/.tar.gz',
-          filters: { 'UClangd': ['zip', 'tar.gz', 'tgz'], 'All files': ['*'] },
-        });
-        const p = picked?.[0]?.fsPath;
-        if (p) {
-          const platform = getPlatform();
-          const isArchive = /\.(zip|tar\.gz|tgz)$/i.test(p);
-          if (isArchive && fs.statSync(p).isFile()) {
-            // Local release archive — install it like the download flow.
-            this.state.busy = 'download';
-            this.state.buildLog = [];
-            this.state.notice = null;
-            this.state.oprog = { pct: null, text: 'extract: archive…' };
-            this.postOprog();
-            this.postHtml();
-            try {
-              const res = await installUclangdArchive(p, uclangdInstallDir(platform), platform,
-                (m) => { this.state.oprog = { pct: null, text: m }; this.postOprog(); });
-              await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', res.clangdPath, vscode.ConfigurationTarget.Global);
-              this.state.notice = `Installed from ${path.basename(p)} → ${res.clangdPath}`;
-            } catch (e) {
-              this.state.notice = `Archive install failed: ${e instanceof Error ? e.message : e}`;
-            } finally {
-              this.state.busy = 'idle';
-              this.state.oprog = null;
-              this.postOprog();
-            }
-          } else {
-            // Normalize to the resolved clangd binary when possible so the
-            // stored path is unambiguous (binary, bin dir, or install root).
-            const resolved = resolveExplicitPath(p, platform);
-            await vscode.workspace.getConfiguration('uconnect').update(
-              'uclangdPath', resolved ?? p, vscode.ConfigurationTarget.Global);
-            this.state.notice = resolved
-              ? `uclangdPath set to ${resolved}`
-              : `uclangdPath set to ${p} — no clangd binary found there yet.`;
-          }
-          await this.markDone();
+        // Ask WHAT is being selected first — a single dialog can't offer
+        // both files and folders reliably on every platform.
+        const kind = await vscode.window.showQuickPick([
+          { label: 'Install folder / extraction root', detail: 'Folder containing bin/ and lib/ — e.g. ~/.local/share/uclangd or an unzipped GitHub release', pick: 'dir' },
+          { label: 'clangd binary', detail: 'The clangd/uclangd executable itself', pick: 'bin' },
+          { label: 'Release archive', detail: 'Downloaded .zip / .tar.gz — UConnect installs it for you', pick: 'arc' },
+        ], { placeHolder: 'What are you pointing UConnect at?' });
+        if (!kind) { this.postHtml(); return; }
+
+        const platform = getPlatform();
+        let p: string | undefined;
+        if (kind.pick === 'dir') {
+          p = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, title: 'Select the UClangd install folder (contains bin/ and lib/)' }))?.[0]?.fsPath;
+        } else if (kind.pick === 'bin') {
+          p = (await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectFolders: false, title: 'Select the clangd/uclangd binary' }))?.[0]?.fsPath;
+        } else {
+          p = (await vscode.window.showOpenDialog({
+            canSelectFiles: true, canSelectFolders: false,
+            title: 'Select the downloaded UClangd release archive',
+            filters: { 'UClangd archive': ['zip', 'tar.gz', 'tgz'], 'All files': ['*'] },
+          }))?.[0]?.fsPath;
         }
+        if (!p) { this.postHtml(); return; }
+
+        if (kind.pick === 'arc') {
+          // Local release archive — install it like the download flow.
+          this.state.busy = 'download';
+          this.state.buildLog = [];
+          this.state.notice = null;
+          this.state.oprog = { pct: null, text: 'extract: archive…' };
+          this.postOprog();
+          this.postHtml();
+          try {
+            const res = await installUclangdArchive(p, uclangdInstallDir(platform), platform,
+              (m) => { this.state.oprog = { pct: null, text: m }; this.postOprog(); });
+            await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', res.clangdPath, vscode.ConfigurationTarget.Global);
+            this.state.notice = `Installed from ${path.basename(p)} → ${res.clangdPath}`;
+          } catch (e) {
+            this.state.notice = `Archive install failed: ${e instanceof Error ? e.message : e}`;
+          } finally {
+            this.state.busy = 'idle';
+            this.state.oprog = null;
+            this.postOprog();
+          }
+        } else {
+          // Normalize to the resolved clangd binary when possible so the
+          // stored path is unambiguous (binary, bin dir, or install root).
+          const resolved = resolveExplicitPath(p, platform);
+          await vscode.workspace.getConfiguration('uconnect').update(
+            'uclangdPath', resolved ?? p, vscode.ConfigurationTarget.Global);
+          this.state.notice = resolved
+            ? `uclangdPath set to ${resolved}`
+            : `uclangdPath set to ${p} — no clangd binary found there yet.`;
+        }
+        await this.markDone();
         this.postHtml();
         return;
       }
@@ -574,11 +588,10 @@ export class SetupWizard {
     // Card 3 — custom path
     cards.push(`<div class="uc-card${customActive ? ' done' : ''}">
       <div class="uc-card-head"><strong>Custom UClangd path</strong></div>
-      <div class="uc-card-desc">Point at a UClangd <strong>you installed yourself</strong>. You can select:<br>
-        • the <code>clangd</code> binary itself<br>
-        • the <code>bin/</code> folder<br>
-        • the <strong>install/extraction root</strong> — the folder that contains <code>bin/</code> and <code>lib/</code> (e.g. the folder you unzip the GitHub release into, or <code>~/.local/share/uclangd</code>)<br>
-        • the downloaded <code>.zip</code>/<code>.tar.gz</code> release archive — it gets installed for you<br><br>
+      <div class="uc-card-desc">Point at a UClangd <strong>you installed yourself</strong>. Choose… asks what you're selecting:<br>
+        • <strong>Install folder / extraction root</strong> — the folder containing <code>bin/</code> and <code>lib/</code> (e.g. an unzipped GitHub release, or <code>~/.local/share/uclangd</code>)<br>
+        • <strong>clangd binary</strong> — the executable itself<br>
+        • <strong>Release archive</strong> — a downloaded <code>.zip</code>/<code>.tar.gz</code>; UConnect installs it for you<br><br>
         The <code>lib/</code> folder is required — it holds clang's resource headers. Keep it next to <code>bin/</code>; don't point at a lone binary whose <code>lib/</code> was moved away.</div>
       <div class="uc-card-status">${cfg.uclangdPath ? esc(cfg.uclangdPath) : 'not set'}</div>
       ${customActive ? '<div class="uc-card-status ok">✓ Custom path is the active backend</div>' : ''}
