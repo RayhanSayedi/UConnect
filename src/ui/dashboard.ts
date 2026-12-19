@@ -374,6 +374,8 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-btn:disabled { opacity: .55; cursor: default; }
   .uc-btn .codicon { flex: none; }
   .uc-btn.uc-btn-ring { box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, #007fd4); }
+  .uc-attention { animation: uc-pulse 1.4s ease-in-out infinite; }
+  @keyframes uc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
   .uc-spin { animation: uc-rot .9s linear infinite; display: inline-block; }
   @keyframes uc-rot { to { transform: rotate(360deg); } }
   .uc-ctx { position: fixed; z-index: 9999; min-width: 210px; max-width: 340px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, rgba(128,128,128,.4)); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.35); padding: 4px; font-size: 12px; }
@@ -607,7 +609,11 @@ function render() {
   html += '</div><div class="uc-grip" data-for="source" title="Drag to resize"></div></div>';
 
   // ── Tools ───────────────────────────────────────────────────────
-  html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Tools</span></div>' +
+  // No UClangd backend → pulse the section title + Setup button so the
+  // missing piece is impossible to miss.
+  const noUclangd = !(snap && snap.clangd && snap.clangd.kind === 'uclangd');
+  const attn = noUclangd ? ' uc-attention' : '';
+  html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text' + attn + '">Tools</span></div>' +
     '<div class="uc-body" id="uc-body-tools">';
   const buildCfg = (state && state.buildConfiguration) || 'Development';
   const buildTip = (what) => 'UBT ' + what + ' — configuration: ' + buildCfg + ' (change via the build-options dropdown)';
@@ -640,7 +646,7 @@ function render() {
   html += '</div>';
   html += '<div class="uc-tool-group">General</div><div class="uc-tools">';
   html += '<button class="uc-btn" data-action="refresh">' + icon('refresh') + 'Refresh</button>';
-  html += '<button class="uc-btn" data-action="open-setup">' + icon('gear') + 'Setup</button>';
+  html += '<button class="uc-btn' + attn + '" data-action="open-setup" title="' + (noUclangd ? 'UClangd not found — open Setup to install it' : 'Open UConnect Setup') + '">' + icon('gear') + 'Setup</button>';
   html += '<button class="uc-btn" data-action="open-logs">' + icon('output') + 'Logs</button>';
   html += '<button class="uc-btn" data-action="open-settings">' + icon('settings-gear') + 'Settings</button>';
   html += '</div></div>'; // last .uc-tools + .uc-body

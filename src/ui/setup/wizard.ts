@@ -8,7 +8,8 @@ import { getConfig, onConfigChanged } from '../../core/config';
 import { getPlatform } from '../../platform/paths';
 import { whichOnPath, findCacheTool, DownloadProgress } from '../../tools/portable';
 import { buildUclangd, uclangdInstallDir, findVcvars64 } from '../../uclangd/build/runner';
-import { downloadUclangd, uclangdReleaseAssetName } from '../../uclangd/binary';
+import { downloadUclangd, installUclangdArchive, uclangdReleaseAssetName } from '../../uclangd/binary';
+import { resolveExplicitPath } from '../../uclangd/discovery';
 import { resolveBundledCompiler } from '../../unreal/engine';
 import { isCheckout } from '../../uclangd/source';
 
@@ -134,17 +135,53 @@ export class SetupWizard {
       case 'pick-uclangd-path': {
         const picked = await vscode.window.showOpenDialog({
           canSelectFiles: true, canSelectFolders: true, canSelectMany: false,
-          title: 'Select UClangd executable (or its directory)',
+          title: 'Select UClangd — the clangd binary, its bin/ folder, the install folder (containing bin/), or a downloaded .zip/.tar.gz',
+          filters: { 'UClangd': ['zip', 'tar.gz', 'tgz'], 'All files': ['*'] },
         });
         const p = picked?.[0]?.fsPath;
         if (p) {
-          await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', p, vscode.ConfigurationTarget.Global);
+          const platform = getPlatform();
+          const isArchive = /\.(zip|tar\.gz|tgz)$/i.test(p);
+          if (isArchive && fs.statSync(p).isFile()) {
+            // Local release archive — install it like the download flow.
+            this.state.busy = 'download';
+            this.state.buildLog = [];
+            this.state.notice = null;
+            this.state.oprog = { pct: null, text: 'extract: archive…' };
+            this.postOprog();
+            this.postHtml();
+            try {
+              const res = await installUclangdArchive(p, uclangdInstallDir(platform), platform,
+                (m) => { this.state.oprog = { pct: null, text: m }; this.postOprog(); });
+              await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', res.clangdPath, vscode.ConfigurationTarget.Global);
+              this.state.notice = `Installed from ${path.basename(p)} → ${res.clangdPath}`;
+            } catch (e) {
+              this.state.notice = `Archive install failed: ${e instanceof Error ? e.message : e}`;
+            } finally {
+              this.state.busy = 'idle';
+              this.state.oprog = null;
+              this.postOprog();
+            }
+          } else {
+            // Normalize to the resolved clangd binary when possible so the
+            // stored path is unambiguous (binary, bin dir, or install root).
+            const resolved = resolveExplicitPath(p, platform);
+            await vscode.workspace.getConfiguration('uconnect').update(
+              'uclangdPath', resolved ?? p, vscode.ConfigurationTarget.Global);
+            this.state.notice = resolved
+              ? `uclangdPath set to ${resolved}`
+              : `uclangdPath set to ${p} — no clangd binary found there yet.`;
+          }
           await this.markDone();
-          this.state.notice = `uclangdPath set to ${p} — refresh to apply.`;
         }
         this.postHtml();
         return;
       }
+      case 'clear-uclangd-path':
+        await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', '', vscode.ConfigurationTarget.Global);
+        this.state.notice = 'Custom UClangd path cleared.';
+        this.postHtml();
+        return;
       case 'open-release':
         await vscode.env.openExternal(vscode.Uri.parse('https://github.com/RayhanSayedi/UClangd/releases/tag/uclangd-latest'));
         return;
@@ -154,8 +191,8 @@ export class SetupWizard {
         return;
       case 'clean-confirm': {
         const all = this.state.cleanItems ?? [];
-        const indexes = Array.isArray(sel) ? (sel as unknown[]).filter((n): n is number => typeof n === 'number') : null;
-        const items = indexes ? all.filter((_, i) => indexes.includes(i)) : all;
+        const wanted = Array.isArray(sel) ? (sel as unknown[]).filter((p): p is string => typeof p === 'string') : null;
+        const items = wanted ? all.filter((it) => wanted.includes(it.path)) : all;
         this.state.cleanItems = null;
         if (!items.length) {
           this.state.notice = 'Nothing selected — nothing deleted.';
@@ -202,7 +239,14 @@ export class SetupWizard {
     const platform = getPlatform();
     const home = os.homedir();
     const items: CleanItem[] = [];
+    // Dedupe by resolved path — the engine root can coincide with a
+    // workspace folder, which would otherwise list the same .vscode
+    // artifacts twice and let an unchecked duplicate still get deleted.
+    const seen = new Set<string>();
     const add = (p: string, label: string, warn?: string) => {
+      const key = path.resolve(p);
+      if (seen.has(key)) return;
+      seen.add(key);
       try {
         if (fs.existsSync(p)) items.push({ path: p, label, warn, sizeBytes: dirSizeBytes(p) });
       } catch { /* unreadable — skip */ }
@@ -460,6 +504,12 @@ export class SetupWizard {
     tools.push(this.reqRow('Disk space', freeGb === null || freeGb > 20, freeGb === null ? 'need ~20 GB free for source + build' : `${freeGb.toFixed(0)} GB free — need ~20 GB`));
 
     const detected = snap?.clangd?.kind === 'uclangd' ? snap.clangd : null;
+    // Which card actually provides the active backend? A custom path wins
+    // precedence in detectUeClangd, so compare the resolved binary paths.
+    const customRaw = cfg.uclangdPath.trim();
+    const customResolved = customRaw ? resolveExplicitPath(customRaw, platform) : null;
+    const customActive = !!(detected && customResolved && detected.path === customResolved);
+    const managedActive = !!(detected && !customActive);
     const ei = snap?.engineIndex;
     const eiState = ei ? `${ei.state}${ei.sizeBytes > 0 ? ` · ${Math.round(ei.sizeBytes / 1048576)} MB` : ''}` : 'not built';
     const busy = this.state.busy !== 'idle';
@@ -471,8 +521,8 @@ export class SetupWizard {
     // the user confirms or cancels.
     if (this.state.cleanItems) {
       const items = this.state.cleanItems;
-      const rows = items.map((it, i) =>
-        `<label class="uc-clean-item"><input type="checkbox" class="uc-clean-check" data-idx="${i}" checked> <code>${esc(it.path)}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></label>`).join('');
+      const rows = items.map((it) =>
+        `<label class="uc-clean-item"><input type="checkbox" class="uc-clean-check" data-path="${esc(it.path)}" checked> <code>${esc(it.path)}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></label>`).join('');
       return `<div class="uc-wrap">
   <h2>Clean all UConnect files</h2>
   <p class="uc-sub">Uncheck anything you want to keep. This permanently deletes the selected files:</p>
@@ -499,10 +549,10 @@ export class SetupWizard {
       ? `<div class="uc-oprog" id="uc-oprog"><div class="uc-oprog-bar"><div class="uc-oprog-fill"${this.state.oprog.pct !== null ? ` style="width:${this.state.oprog.pct}%"` : ''}></div></div><div class="uc-oprog-text">${esc(this.state.oprog.text)}</div></div>`
       : '';
     // Card 1 — prebuilt download (recommended: no toolchain needed)
-    cards.push(`<div class="uc-card${detected ? ' done' : ''}">
+    cards.push(`<div class="uc-card${managedActive ? ' done' : ''}">
       <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
       <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(installDir)}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}${platform.isLinux ? '<br>Linux binaries need <strong>glibc ≥ 2.39</strong> (Ubuntu 24.04+, Fedora 40+, Arch) — older distros must use the source build.' : ''}</div>
-      ${detected ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
+      ${managedActive ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
         this.state.busy === 'download'
           ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
           : dlAsset
@@ -522,11 +572,20 @@ export class SetupWizard {
     </div>`);
 
     // Card 3 — custom path
-    cards.push(`<div class="uc-card">
+    cards.push(`<div class="uc-card${customActive ? ' done' : ''}">
       <div class="uc-card-head"><strong>Custom UClangd path</strong></div>
-      <div class="uc-card-desc">Point at a UClangd binary you built yourself (any location).</div>
+      <div class="uc-card-desc">Point at a UClangd <strong>you installed yourself</strong>. You can select:<br>
+        • the <code>clangd</code> binary itself<br>
+        • the <code>bin/</code> folder<br>
+        • the <strong>install/extraction root</strong> — the folder that contains <code>bin/</code> and <code>lib/</code> (e.g. the folder you unzip the GitHub release into, or <code>~/.local/share/uclangd</code>)<br>
+        • the downloaded <code>.zip</code>/<code>.tar.gz</code> release archive — it gets installed for you<br><br>
+        The <code>lib/</code> folder is required — it holds clang's resource headers. Keep it next to <code>bin/</code>; don't point at a lone binary whose <code>lib/</code> was moved away.</div>
       <div class="uc-card-status">${cfg.uclangdPath ? esc(cfg.uclangdPath) : 'not set'}</div>
-      <button class="uc-btn" data-action="pick-uclangd-path">Choose…</button>
+      ${customActive ? '<div class="uc-card-status ok">✓ Custom path is the active backend</div>' : ''}
+      <div class="uc-card-btns">
+        <button class="uc-btn" data-action="pick-uclangd-path"${busy ? ' disabled' : ''}>Choose…</button>
+        ${cfg.uclangdPath ? '<button class="uc-btn" data-action="clear-uclangd-path"' + (busy ? ' disabled' : '') + '>Clear</button>' : ''}
+      </div>
     </div>`);
 
     // Card 4 — maintenance: wipe every file UConnect generated.
@@ -669,9 +728,11 @@ document.addEventListener('click', (ev) => {
   if (!b) return;
   const msg = { type: 'action', id: b.dataset.action };
   if (b.dataset.action === 'clean-confirm') {
+    // Post the selected PATHS (not indexes) — immune to any ordering or
+    // duplicate-list issues between render and confirm.
     msg.sel = [...document.querySelectorAll('.uc-clean-check')]
-      .map((c, i) => (c.checked ? i : -1))
-      .filter((i) => i >= 0);
+      .filter((c) => c.checked)
+      .map((c) => c.dataset.path);
   }
   vscode.postMessage(msg);
 });

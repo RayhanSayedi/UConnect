@@ -77,16 +77,23 @@ async function toClangdInfo(binaryPath: string, info: PlatformInfo): Promise<Cla
   return { path: binaryPath, version: probe.version ?? 'unknown', managed: false, kind };
 }
 
-/** Resolve an explicit path setting that may point at a file or a directory. */
-function resolveExplicitPath(explicit: string, info: PlatformInfo): string | null {
+/**
+ * Resolve an explicit path setting that may point at a file or a directory.
+ * Accepts the clangd binary itself, a bin/ dir, or an install/extraction
+ * root containing bin/ (the prebuilt archive layout).
+ */
+export function resolveExplicitPath(explicit: string, info: PlatformInfo): string | null {
   const expanded = expandHome(explicit.trim());
   // As a file path first.
   const asFile = resolveCandidate(expanded, info);
   if (asFile) return asFile;
-  // As a directory containing uclangd/clangd.
-  for (const name of ['uclangd', 'clangd']) {
-    const hit = resolveCandidate(path.join(expanded, name), info);
-    if (hit) return hit;
+  // As a directory — check the dir itself and its bin/ subdir for
+  // uclangd/clangd (covers both "…/bin" and "…/" extraction roots).
+  for (const base of [expanded, path.join(expanded, 'bin')]) {
+    for (const name of ['uclangd', 'clangd']) {
+      const hit = resolveCandidate(path.join(base, name), info);
+      if (hit) return hit;
+    }
   }
   return null;
 }

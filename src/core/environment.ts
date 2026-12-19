@@ -320,7 +320,7 @@ export async function buildEnvSnapshot(
       severity: 'error',
       area: 'clangd',
       message: 'UClangd not found. Build it via UConnect Setup or set "uconnect.uclangdPath".',
-      actionCommand: 'uconnect.showDiagnostics',
+      actionCommand: 'uconnect.openSetup',
     });
   }
 

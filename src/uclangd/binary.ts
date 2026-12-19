@@ -163,3 +163,54 @@ export async function downloadUclangd(
     fs.rmSync(staging, { recursive: true, force: true });
   }
 }
+
+/**
+ * Install a UClangd release archive the user already downloaded (.zip /
+ * .tar.gz) into installDir — same bin/+lib/ merge as downloadUclangd.
+ */
+export async function installUclangdArchive(
+  archivePath: string,
+  installDir: string,
+  info: PlatformInfo,
+  onProgress?: (msg: string) => void,
+): Promise<UclangdDownloadResult> {
+  const staging = `${installDir}.local-${process.pid}`;
+  fs.rmSync(staging, { recursive: true, force: true });
+  fs.mkdirSync(staging, { recursive: true });
+  try {
+    const payload = path.join(staging, 'payload');
+    onProgress?.('extract: unpacking archive…');
+    await extract(archivePath, payload);
+
+    // Tolerate archives that wrap everything in a single top-level dir.
+    let root = payload;
+    if (!fs.existsSync(path.join(root, 'bin'))) {
+      const subs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory());
+      const withBin = subs.find((e) => fs.existsSync(path.join(root, e.name, 'bin')));
+      if (withBin) root = path.join(root, withBin.name);
+    }
+
+    fs.mkdirSync(installDir, { recursive: true });
+    for (const part of ['bin', 'lib']) {
+      const src = path.join(root, part);
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, path.join(installDir, part), { recursive: true });
+      }
+    }
+    const suffix = info.exeSuffix;
+    const clangdPath = path.join(installDir, 'bin', `clangd${suffix}`);
+    if (!fs.existsSync(clangdPath)) {
+      throw new Error(`clangd binary missing after install (${clangdPath}) — is this a UClangd release archive?`);
+    }
+    const indexerPath = path.join(installDir, 'bin', `clangd-indexer${suffix}`);
+    onProgress?.(`done: ${clangdPath}`);
+    return {
+      clangdPath,
+      indexerPath: fs.existsSync(indexerPath) ? indexerPath : null,
+      tag: 'local-archive',
+      assetName: path.basename(archivePath),
+    };
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
