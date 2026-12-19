@@ -533,7 +533,7 @@ export class SetupWizard {
     if (this.state.cleanItems) {
       const items = this.state.cleanItems;
       const rows = items.map((it) =>
-        `<label class="uc-clean-item"><input type="checkbox" class="uc-clean-check" data-path="${esc(it.path)}" checked> <code>${esc(homeRel(it.path))}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></label>`).join('');
+        `<label class="uc-clean-item"><input type="checkbox" class="uc-clean-check" data-path="${esc(it.path)}" checked> <code>${esc(it.path)}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></label>`).join('');
       return `<div class="uc-wrap">
   <h2>Clean all UConnect files</h2>
   <p class="uc-sub">Uncheck anything you want to keep. This permanently deletes the selected files:</p>
