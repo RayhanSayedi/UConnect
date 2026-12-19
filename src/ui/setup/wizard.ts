@@ -92,7 +92,7 @@ export class SetupWizard {
   private async onMessage(msg: any): Promise<void> {
     try {
       if (msg?.type === 'ready') { this.postHtml(); return; }
-      if (msg?.type === 'action') await this.handleAction(String(msg.id ?? ''));
+      if (msg?.type === 'action') await this.handleAction(String(msg.id ?? ''), msg.sel);
     } catch (e) {
       log.error('wizard message failed', e);
       this.state.notice = `Error: ${e instanceof Error ? e.message : e}`;
@@ -100,7 +100,7 @@ export class SetupWizard {
     }
   }
 
-  private async handleAction(id: string): Promise<void> {
+  private async handleAction(id: string, sel?: unknown): Promise<void> {
     const cfg = getConfig();
     switch (id) {
       case 'download-uclangd':
@@ -153,8 +153,15 @@ export class SetupWizard {
         this.postHtml();
         return;
       case 'clean-confirm': {
-        const items = this.state.cleanItems ?? [];
+        const all = this.state.cleanItems ?? [];
+        const indexes = Array.isArray(sel) ? (sel as unknown[]).filter((n): n is number => typeof n === 'number') : null;
+        const items = indexes ? all.filter((_, i) => indexes.includes(i)) : all;
         this.state.cleanItems = null;
+        if (!items.length) {
+          this.state.notice = 'Nothing selected — nothing deleted.';
+          this.postHtml();
+          return;
+        }
         const failed: string[] = [];
         for (const it of items) {
           this.postProgress(`clean: ${it.path}`);
@@ -464,12 +471,13 @@ export class SetupWizard {
     // the user confirms or cancels.
     if (this.state.cleanItems) {
       const items = this.state.cleanItems;
-      const rows = items.map((it) =>
-        `<div class="uc-clean-item"><code>${esc(it.path)}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></div>`).join('');
+      const rows = items.map((it, i) =>
+        `<label class="uc-clean-item"><input type="checkbox" class="uc-clean-check" data-idx="${i}" checked> <code>${esc(it.path)}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></label>`).join('');
       return `<div class="uc-wrap">
   <h2>Clean all UConnect files</h2>
-  <p class="uc-sub">This permanently deletes every file UConnect generated on this machine:</p>
+  <p class="uc-sub">Uncheck anything you want to keep. This permanently deletes the selected files:</p>
   <div class="uc-card">
+    ${items.length ? `<label class="uc-clean-item uc-clean-all"><input type="checkbox" id="uc-clean-all" checked> <strong>Select all</strong></label>` : ''}
     ${rows || '<div class="uc-card-desc">Nothing to clean — no UConnect files found.</div>'}
     <div class="uc-card-desc" style="margin-top:10px"><strong>Warnings:</strong><br>
       • The engine index takes hours to rebuild — only delete it if you want a fresh start.<br>
@@ -478,7 +486,7 @@ export class SetupWizard {
       • VS Code settings keys (<code>uconnect.*</code>) are kept — they live in editor state, not files.<br>
       • Nothing outside the listed paths is touched: engine installs, Unreal Editor, and your source code are safe.</div>
     <div class="uc-card-btns">
-      ${items.length ? '<button class="uc-btn primary" data-action="clean-confirm">Delete listed files</button>' : ''}
+      ${items.length ? '<button class="uc-btn primary" id="uc-clean-del" data-action="clean-confirm">Delete selected files</button>' : ''}
       <button class="uc-btn" data-action="clean-cancel">Cancel</button>
     </div>
   </div>
@@ -644,7 +652,8 @@ export class SetupWizard {
   @keyframes uc-slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
   .uc-oprog-text { margin-top: 5px; font-size: 11.5px; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); word-break: break-all; }
   .uc-foot { margin-top: 18px; display: flex; align-items: center; gap: 12px; }
-  .uc-clean-item { padding: 6px 0; border-bottom: 1px solid var(--vscode-widget-border, rgba(128,128,128,.2)); }
+  .uc-clean-item { padding: 6px 0; border-bottom: 1px solid var(--vscode-widget-border, rgba(128,128,128,.2)); cursor: pointer; display: block; }
+  .uc-clean-item.uc-clean-all { border-bottom: 2px solid var(--vscode-widget-border, rgba(128,128,128,.3)); }
   .uc-clean-item code { font-size: 12px; word-break: break-all; }
 </style>
 </head>
@@ -657,7 +666,28 @@ window.onerror = (m, s, l, c) => { try { vscode.postMessage({ type: 'error', mes
 const vscode = acquireVsCodeApi();
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-action]');
-  if (b) vscode.postMessage({ type: 'action', id: b.dataset.action });
+  if (!b) return;
+  const msg = { type: 'action', id: b.dataset.action };
+  if (b.dataset.action === 'clean-confirm') {
+    msg.sel = [...document.querySelectorAll('.uc-clean-check')]
+      .map((c, i) => (c.checked ? i : -1))
+      .filter((i) => i >= 0);
+  }
+  vscode.postMessage(msg);
+});
+document.addEventListener('change', (ev) => {
+  const t = ev.target;
+  if (!(t instanceof HTMLElement)) return;
+  const boxes = [...document.querySelectorAll('.uc-clean-check')];
+  if (!boxes.length) return;
+  if (t.id === 'uc-clean-all') {
+    boxes.forEach((c) => { c.checked = t.checked; });
+  } else if (t.classList.contains('uc-clean-check')) {
+    const all = document.getElementById('uc-clean-all');
+    if (all) all.checked = boxes.every((c) => c.checked);
+  }
+  const del = document.getElementById('uc-clean-del');
+  if (del) del.disabled = !boxes.some((c) => c.checked);
 });
 window.addEventListener('message', (ev) => {
   const m = ev.data;
