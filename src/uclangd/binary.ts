@@ -29,7 +29,81 @@ export interface UclangdDownloadResult {
 }
 
 /** Asset-name suffix — must match UCLANGD_VER in the UClangd CI workflow. */
-const UCLANGD_ASSET_VER = 'ue59';
+const UCLANGD_ASSET_VER = 'ue-5.9';
+
+/** Release manifest published alongside the assets by the UClangd CI. */
+const MANIFEST_URL = 'https://github.com/RayhanSayedi/UClangd/releases/download/uclangd-latest/latest.json';
+
+export interface UclangdManifest {
+  tag?: string;
+  commit?: string;
+  published_at?: string;
+  assets?: string[];
+}
+
+export interface InstallStamp {
+  method: 'prebuilt' | 'archive' | 'source';
+  commit?: string | null;
+  publishedAt?: string | null;
+  at: string;
+}
+
+export interface UclangdUpdateInfo {
+  available: boolean;
+  remoteCommit?: string;
+  remoteAt?: string;
+  localCommit?: string | null;
+}
+
+/** Fetch latest.json — null while the release predates the manifest. */
+export async function fetchUclangdManifest(): Promise<UclangdManifest | null> {
+  try {
+    return (await httpsJson(MANIFEST_URL)) as UclangdManifest;
+  } catch {
+    return null;
+  }
+}
+
+export function installStampPath(installDir: string): string {
+  return path.join(installDir, '.uconnect-install.json');
+}
+
+export function writeInstallStamp(installDir: string, stamp: InstallStamp): void {
+  try {
+    fs.mkdirSync(installDir, { recursive: true });
+    fs.writeFileSync(installStampPath(installDir), JSON.stringify(stamp, null, 2));
+  } catch { /* stamp is best-effort */ }
+}
+
+function readInstallStamp(installDir: string): InstallStamp | null {
+  try {
+    return JSON.parse(fs.readFileSync(installStampPath(installDir), 'utf8')) as InstallStamp;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare the installed prebuilt against the release manifest. Only
+ * prebuilt installs are tracked — archive/source installs manage their
+ * own versions. A prebuilt with no stamp (installed before stamping
+ * existed) is treated as outdated once, then stamped on next download.
+ */
+export async function checkUclangdUpdate(installDir: string): Promise<UclangdUpdateInfo | null> {
+  const manifest = await fetchUclangdManifest();
+  if (!manifest?.commit) return null;
+  const stamp = readInstallStamp(installDir);
+  const hasPrebuilt = fs.existsSync(path.join(installDir, 'bin', `clangd`))
+    || fs.existsSync(path.join(installDir, 'bin', `clangd.exe`));
+  const method = stamp?.method ?? (hasPrebuilt ? 'prebuilt' : null);
+  if (method !== 'prebuilt') return { available: false };
+  return {
+    available: stamp?.commit ? stamp.commit !== manifest.commit : true,
+    remoteCommit: manifest.commit,
+    remoteAt: manifest.published_at,
+    localCommit: stamp?.commit ?? null,
+  };
+}
 
 /** Prebuilt Linux binaries are built on ubuntu-24.04 → require glibc >= 2.39. */
 const LINUX_MIN_GLIBC = { major: 2, minor: 39 };
@@ -154,6 +228,13 @@ export async function downloadUclangd(
     if (!fs.existsSync(clangdPath)) throw new Error(`clangd binary missing after install (${clangdPath})`);
     const indexerPath = path.join(installDir, 'bin', `clangd-indexer${suffix}`);
     onProgress?.(`done: ${clangdPath}`);
+    const manifest = await fetchUclangdManifest();
+    writeInstallStamp(installDir, {
+      method: 'prebuilt',
+      commit: manifest?.commit ?? null,
+      publishedAt: manifest?.published_at ?? null,
+      at: new Date().toISOString(),
+    });
     return {
       clangdPath,
       indexerPath: fs.existsSync(indexerPath) ? indexerPath : null,
@@ -205,6 +286,7 @@ export async function installUclangdArchive(
     }
     const indexerPath = path.join(installDir, 'bin', `clangd-indexer${suffix}`);
     onProgress?.(`done: ${clangdPath}`);
+    writeInstallStamp(installDir, { method: 'archive', at: new Date().toISOString() });
     return {
       clangdPath,
       indexerPath: fs.existsSync(indexerPath) ? indexerPath : null,

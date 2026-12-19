@@ -8,7 +8,7 @@ import { getConfig, onConfigChanged } from '../../core/config';
 import { getPlatform } from '../../platform/paths';
 import { whichOnPath, findCacheTool, DownloadProgress } from '../../tools/portable';
 import { buildUclangd, uclangdInstallDir, findVcvars64 } from '../../uclangd/build/runner';
-import { downloadUclangd, installUclangdArchive, uclangdReleaseAssetName } from '../../uclangd/binary';
+import { downloadUclangd, installUclangdArchive, uclangdReleaseAssetName, checkUclangdUpdate, UclangdUpdateInfo } from '../../uclangd/binary';
 import { resolveExplicitPath } from '../../uclangd/discovery';
 import { resolveBundledCompiler } from '../../unreal/engine';
 import { isCheckout } from '../../uclangd/source';
@@ -37,6 +37,8 @@ interface WizardState {
   oprog: { pct: number | null; text: string } | null;
   /** Pending "clean all files" confirmation — null when not confirming. */
   cleanItems: CleanItem[] | null;
+  /** Prebuilt update check result vs the release manifest. */
+  update: UclangdUpdateInfo | null;
 }
 
 interface CleanItem {
@@ -54,7 +56,7 @@ interface CleanItem {
 export class SetupWizard {
   private panel: vscode.WebviewPanel | null = null;
   private buildAbort: AbortController | null = null;
-  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null, cleanItems: null };
+  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null, cleanItems: null, update: null };
   private configSub: vscode.Disposable | null = null;
 
   constructor(private readonly deps: SetupDeps) {}
@@ -68,6 +70,7 @@ export class SetupWizard {
   }
 
   show(): void {
+    void this.refreshUpdateInfo();
     if (this.panel) {
       this.panel.reveal();
       this.postHtml();
@@ -366,6 +369,15 @@ export class SetupWizard {
       }
     }
 
+    // Preflight: source fetch + build need real disk — fail fast with a
+    // clear message instead of dying mid-clone (ENOSPC kills git packs).
+    const freeGb = diskFreeGb('/');
+    if (freeGb !== null && freeGb < 15) {
+      this.state.notice = `Not enough disk space: ${freeGb.toFixed(0)} GB free — the source build needs ~20 GB. Free space or use the prebuilt download.`;
+      this.postHtml();
+      return;
+    }
+
     this.state.busy = 'build';
     this.state.buildLog = [];
     this.state.notice = null;
@@ -396,7 +408,13 @@ export class SetupWizard {
         const eta = etaSec !== null && etaSec > 30 ? ` · ETA ~${fmtDur(etaSec)}` : '';
         this.setOprog(pct, `${pct !== null ? pct + '% · ' : ''}${ninjaDone}/${ninjaTotal}${eta} · ${m.replace(/^build:\s*/, '').slice(0, 120)}`);
       } else {
-        this.setOprogText(m);
+        // git clone/tarball progress arrives as "…: 45% …" — drive the bar.
+        const pctMatch = /(\d+)%/.exec(m);
+        if (pctMatch) {
+          this.setOprog(Math.min(99, Number(pctMatch[1])), m.slice(0, 140));
+        } else {
+          this.setOprogText(m);
+        }
       }
     };
 
@@ -438,10 +456,21 @@ export class SetupWizard {
     return { existing, destDir: existing ?? candidates[1]! };
   }
 
+  /** Refresh the prebuilt update check (release manifest vs install stamp). */
+  private async refreshUpdateInfo(): Promise<void> {
+    try {
+      const info = await checkUclangdUpdate(uclangdInstallDir(getPlatform()));
+      const changed = JSON.stringify(info) !== JSON.stringify(this.state.update);
+      this.state.update = info;
+      if (changed && this.panel) this.postHtml();
+    } catch { /* manifest fetch is best-effort */ }
+  }
+
   /** Common tail of download/build: refresh snapshot, restart clangd, offer reload. */
   private async finishSetup(): Promise<void> {
     this.state.ready = true;
     await this.markDone();
+    void this.refreshUpdateInfo();
     this.postHtml();
     await this.deps.refresh().catch(() => undefined);
     await this.deps.restartClangd().catch(() => undefined);
@@ -498,8 +527,12 @@ export class SetupWizard {
     reqs.push(this.reqRow('Unreal project', !!snap?.project, snap?.project?.name ?? 'no .uproject found'));
     reqs.push(this.reqRow('Engine', !!snap?.engine, snap?.engine ? `UE ${snap.engine.version}` : 'none detected'));
     reqs.push(this.reqRow('Compilation DB', !!snap?.compDb, snap?.compDb ? `${snap.compDb.entryCount} TUs` : 'missing — generate via UBT'));
-    reqs.push(this.reqRow('UClangd', snap?.clangd?.kind === 'uclangd',
-      snap?.clangd ? `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd)' : ''}` : 'not found — build or set a custom path'));
+    const uclangdOk = snap?.clangd?.kind === 'uclangd';
+    reqs.push(this.reqRow('UClangd', uclangdOk,
+      snap?.clangd ? `${snap.clangd.version}${snap.clangd.kind === 'uclangd' ? ' (UClangd)' : ''}` : 'not found — download a prebuilt, build from source, or set a custom path'));
+    if (!uclangdOk && uclangdReleaseAssetName(platform)) {
+      reqs.push(`<div class="uc-req" style="padding-left:22px"><button class="uc-btn" data-action="download-uclangd"${this.state.busy !== 'idle' ? ' disabled' : ''}>⬇ Download prebuilt UClangd</button></div>`);
+    }
 
     const tools: string[] = [];
     for (const [label, bin, alt] of [['cmake', 'cmake', null], ['ninja', 'ninja', 'ninja-build'], ['Python 3.8+', 'python3', 'python']] as const) {
@@ -563,12 +596,15 @@ export class SetupWizard {
     cards.push(`<div class="uc-card${managedActive ? ' done' : ''}">
       <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
       <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(homeRel(installDir))}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}${platform.isLinux ? '<br>Linux binaries need <strong>glibc ≥ 2.39</strong> (Ubuntu 24.04+, Fedora 40+, Arch) — older distros must use the source build.' : ''}</div>
-      ${managedActive ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' :
-        this.state.busy === 'download'
+      ${managedActive ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' : ''}
+      ${!managedActive && this.state.update?.available
+        ? `<div class="uc-card-status" style="color:var(--vscode-charts-blue,#3794ff)">⬆ Update available — remote build <code>${esc((this.state.update.remoteCommit ?? '').slice(0, 8))}</code>${this.state.update.remoteAt ? ` · ${esc(this.state.update.remoteAt.slice(0, 10))}` : ''}</div>`
+        : ''}
+      ${!managedActive && (this.state.busy === 'download'
           ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
           : dlAsset
-            ? `<div class="uc-card-btns"><button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>Download &amp; Install</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
-            : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>'}
+            ? `<div class="uc-card-btns"><button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>${this.state.update?.available ? 'Update &amp; Install' : 'Download &amp; Install'}</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
+            : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>')}
     </div>`);
 
     // Card 2 — source build

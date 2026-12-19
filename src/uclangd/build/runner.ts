@@ -6,6 +6,7 @@ import { Logger } from '../../core/logger';
 import { PlatformInfo } from '../../platform/paths';
 import { ensureBuildTools, ensurePython, BuildTools } from '../../tools/portable';
 import { ensureSource, UCLANGD_REPO, UCLANGD_REF, ProgressFn } from '../source';
+import { writeInstallStamp } from '../binary';
 
 const log = new Logger('uclangd.build');
 
@@ -268,6 +269,7 @@ export async function buildUclangd(
   }
   const clangdPath = path.join(binDir, `clangd${platform.exeSuffix}`);
   onProgress?.(`done: ${clangdPath}`);
+  writeInstallStamp(installDir, { method: 'source', at: new Date().toISOString() });
 
   return { clangdPath, indexerPath, buildDir, sourceDir: srcDir, method: src.method };
 }
