@@ -453,14 +453,13 @@ export function findClangdIndexer(
     }
   }
 
-  // User-level installs (~/.local) — not necessarily on the host PATH.
-  for (const cand of userIndexerCandidates(info)) {
-    try {
-      if (fs.statSync(cand).isFile()) return cand;
-    } catch { /* not present */ }
-  }
-
-  return findToolBinary('clangd-indexer', '', info);
+  // User-level installs (~/.local) and PATH are deliberately NOT trusted:
+  // a foreign clangd-indexer (e.g. a stock LLVM build in ~/.local/bin) can
+  // emit an index our clangd can't consume — and vice versa once we modify
+  // the indexer. Only the indexer bundled with the active backend qualifies:
+  // explicit config, sibling of clangd, or the managed install dir.
+  log.warn('clangd-indexer found only outside managed locations — engine index requires the indexer bundled with UClangd (or set uconnect.clangdIndexerPath)');
+  return null;
 }
 
 /** Common install locations for a user-level indexer (no sudo). */

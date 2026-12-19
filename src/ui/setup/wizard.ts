@@ -34,6 +34,15 @@ interface WizardState {
   ready: boolean;
   /** Live operation progress (download %/ETA, ninja edge count) for the bar. */
   oprog: { pct: number | null; text: string } | null;
+  /** Pending "clean all files" confirmation — null when not confirming. */
+  cleanItems: CleanItem[] | null;
+}
+
+interface CleanItem {
+  path: string;
+  label: string;
+  warn?: string;
+  sizeBytes?: number;
 }
 
 /**
@@ -44,7 +53,7 @@ interface WizardState {
 export class SetupWizard {
   private panel: vscode.WebviewPanel | null = null;
   private buildAbort: AbortController | null = null;
-  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null };
+  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null, cleanItems: null };
   private configSub: vscode.Disposable | null = null;
 
   constructor(private readonly deps: SetupDeps) {}
@@ -139,12 +148,97 @@ export class SetupWizard {
       case 'open-release':
         await vscode.env.openExternal(vscode.Uri.parse('https://github.com/RayhanSayedi/UClangd/releases/tag/uclangd-latest'));
         return;
+      case 'clean-all':
+        this.state.cleanItems = this.collectCleanable();
+        this.postHtml();
+        return;
+      case 'clean-confirm': {
+        const items = this.state.cleanItems ?? [];
+        this.state.cleanItems = null;
+        const failed: string[] = [];
+        for (const it of items) {
+          this.postProgress(`clean: ${it.path}`);
+          try {
+            fs.rmSync(it.path, { recursive: true, force: true });
+          } catch (e) {
+            failed.push(`${it.path}: ${e instanceof Error ? e.message : e}`);
+          }
+        }
+        this.state.notice = failed.length
+          ? `Cleaned ${items.length - failed.length} of ${items.length} paths — ${failed.length} failed (see log).`
+          : `Cleaned ${items.length} UConnect path${items.length === 1 ? '' : 's'}.`;
+        for (const f of failed) this.state.buildLog.push(`clean failed: ${f}`);
+        this.postHtml();
+        await this.deps.refresh().catch(() => undefined);
+        return;
+      }
+      case 'clean-cancel':
+        this.state.cleanItems = null;
+        this.postHtml();
+        return;
       case 'skip':
         await this.markDone();
         this.panel?.dispose();
         return;
     }
     log.warn(`unknown wizard action: ${id}`);
+  }
+
+  /**
+   * Everything UConnect owns on this machine: the UClangd install, the
+   * shared data dir (portable tools + source checkout/build cache), VS
+   * Code global storage for this extension, and per-project generated
+   * files under .vscode. Paths are derived from the same helpers the rest
+   * of the extension uses, so they resolve correctly on every OS.
+   */
+  private collectCleanable(): CleanItem[] {
+    const platform = getPlatform();
+    const home = os.homedir();
+    const items: CleanItem[] = [];
+    const add = (p: string, label: string, warn?: string) => {
+      try {
+        if (fs.existsSync(p)) items.push({ path: p, label, warn, sizeBytes: dirSizeBytes(p) });
+      } catch { /* unreadable — skip */ }
+    };
+    add(
+      uclangdInstallDir(platform),
+      'UClangd install (clangd, clangd-indexer, resource headers)',
+      'Backend removed — must be re-downloaded or rebuilt via Setup.',
+    );
+    add(
+      path.join(home, '.local', 'share', 'uconnect'),
+      'UConnect data dir (portable cmake/ninja/python, UClangd source checkout + build cache)',
+      'Source builds restart from scratch (hours).',
+    );
+    add(
+      this.deps.context.globalStorageUri.fsPath,
+      'Extension global storage (engine-index registry, type index, managed tools)',
+    );
+
+    const folders: { root: string; engine?: boolean; version?: string }[] = [];
+    const eng = this.deps.getState().snapshot?.engine;
+    if (eng) folders.push({ root: eng.rootPath, engine: true, version: eng.version });
+    for (const f of vscode.workspace.workspaceFolders ?? []) {
+      folders.push({ root: f.uri.fsPath });
+    }
+    for (const { root, engine, version } of folders) {
+      const vsDir = path.join(root, '.vscode');
+      const tag = engine ? `engine UE ${version}` : 'project';
+      add(
+        path.join(vsDir, 'uconnect'),
+        `${tag}: compile DB + index caches`,
+        engine ? 'Engine static index deleted — rebuilding takes hours.' : undefined,
+      );
+      add(path.join(vsDir, 'uclangd'), `${tag}: clangd index data`);
+      try {
+        for (const e of fs.readdirSync(vsDir)) {
+          if (e.startsWith('compileCommands_')) {
+            add(path.join(vsDir, e), `${tag}: ${e}`);
+          }
+        }
+      } catch { /* no .vscode dir */ }
+    }
+    return items;
   }
 
   private async startDownload(): Promise<void> {
@@ -366,6 +460,31 @@ export class SetupWizard {
     const installDir = uclangdInstallDir(platform);
     const { destDir: srcDir } = this.sourceDirInfo();
 
+    // Pending clean-all confirmation — replaces the normal layout until
+    // the user confirms or cancels.
+    if (this.state.cleanItems) {
+      const items = this.state.cleanItems;
+      const rows = items.map((it) =>
+        `<div class="uc-clean-item"><code>${esc(it.path)}</code><br><span class="uc-hint">${esc(it.label)}${it.sizeBytes ? ` · ${fmtBytes(it.sizeBytes)}` : ''}${it.warn ? ` — ${esc(it.warn)}` : ''}</span></div>`).join('');
+      return `<div class="uc-wrap">
+  <h2>Clean all UConnect files</h2>
+  <p class="uc-sub">This permanently deletes every file UConnect generated on this machine:</p>
+  <div class="uc-card">
+    ${rows || '<div class="uc-card-desc">Nothing to clean — no UConnect files found.</div>'}
+    <div class="uc-card-desc" style="margin-top:10px"><strong>Warnings:</strong><br>
+      • The engine index takes hours to rebuild — only delete it if you want a fresh start.<br>
+      • UClangd must be re-downloaded or rebuilt afterwards.<br>
+      • Project compile databases regenerate automatically on the next build / environment refresh.<br>
+      • VS Code settings keys (<code>uconnect.*</code>) are kept — they live in editor state, not files.<br>
+      • Nothing outside the listed paths is touched: engine installs, Unreal Editor, and your source code are safe.</div>
+    <div class="uc-card-btns">
+      ${items.length ? '<button class="uc-btn primary" data-action="clean-confirm">Delete listed files</button>' : ''}
+      <button class="uc-btn" data-action="clean-cancel">Cancel</button>
+    </div>
+  </div>
+</div>`;
+    }
+
     const cards: string[] = [];
     // Operation progress widget — rendered inside whichever card is busy.
     const oprogHtml = this.state.oprog
@@ -400,6 +519,13 @@ export class SetupWizard {
       <div class="uc-card-desc">Point at a UClangd binary you built yourself (any location).</div>
       <div class="uc-card-status">${cfg.uclangdPath ? esc(cfg.uclangdPath) : 'not set'}</div>
       <button class="uc-btn" data-action="pick-uclangd-path">Choose…</button>
+    </div>`);
+
+    // Card 4 — maintenance: wipe every file UConnect generated.
+    cards.push(`<div class="uc-card">
+      <div class="uc-card-head"><strong>Clean all UConnect files</strong></div>
+      <div class="uc-card-desc">Removes the UClangd install, portable tools, source build cache, extension storage, project compile databases, and the engine index. Asks for confirmation first.</div>
+      <button class="uc-btn" data-action="clean-all">Clean all files…</button>
     </div>`);
 
     // Build-cache prompt after a successful source build.
@@ -518,6 +644,8 @@ export class SetupWizard {
   @keyframes uc-slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
   .uc-oprog-text { margin-top: 5px; font-size: 11.5px; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); word-break: break-all; }
   .uc-foot { margin-top: 18px; display: flex; align-items: center; gap: 12px; }
+  .uc-clean-item { padding: 6px 0; border-bottom: 1px solid var(--vscode-widget-border, rgba(128,128,128,.2)); }
+  .uc-clean-item code { font-size: 12px; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -579,6 +707,21 @@ function diskFreeGb(dir: string): number | null {
     return (s.bavail * s.bsize) / (1024 ** 3);
   } catch {
     return null;
+  }
+}
+
+function dirSizeBytes(p: string): number {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isDirectory()) return st.isFile() ? st.size : 0;
+    let total = 0;
+    for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+      const c = path.join(p, e.name);
+      total += e.isDirectory() ? dirSizeBytes(c) : e.isFile() ? fs.statSync(c).size : 0;
+    }
+    return total;
+  } catch {
+    return 0;
   }
 }
 
