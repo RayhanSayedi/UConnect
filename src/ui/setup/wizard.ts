@@ -39,6 +39,8 @@ interface WizardState {
   cleanItems: CleanItem[] | null;
   /** Prebuilt update check result vs the release manifest. */
   update: UclangdUpdateInfo | null;
+  /** Actual size of the build dir after a source build (for the cache prompt). */
+  cacheSizeBytes?: number;
 }
 
 interface CleanItem {
@@ -56,7 +58,7 @@ interface CleanItem {
 export class SetupWizard {
   private panel: vscode.WebviewPanel | null = null;
   private buildAbort: AbortController | null = null;
-  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null, cleanItems: null, update: null };
+  private state: WizardState = { busy: 'idle', buildLog: [], notice: null, cachePromptBuildDir: null, ready: false, oprog: null, cleanItems: null, update: null, cacheSizeBytes: undefined };
   private configSub: vscode.Disposable | null = null;
 
   constructor(private readonly deps: SetupDeps) {}
@@ -129,7 +131,7 @@ export class SetupWizard {
         } else {
           this.postProgress('cache: keeping build directory for faster rebuilds.');
         }
-        await this.finishSetup();
+        if (!this.state.ready) await this.finishSetup();
         return;
       }
       case 'restart-now':
@@ -372,8 +374,8 @@ export class SetupWizard {
     // Preflight: source fetch + build need real disk — fail fast with a
     // clear message instead of dying mid-clone (ENOSPC kills git packs).
     const freeGb = diskFreeGb('/');
-    if (freeGb !== null && freeGb < 15) {
-      this.state.notice = `Not enough disk space: ${freeGb.toFixed(0)} GB free — the source build needs ~20 GB. Free space or use the prebuilt download.`;
+    if (freeGb !== null && freeGb < 8) {
+      this.state.notice = `Not enough disk space: ${freeGb.toFixed(0)} GB free — the source build needs ~10 GB. Free space or use the prebuilt download.`;
       this.postHtml();
       return;
     }
@@ -428,9 +430,14 @@ export class SetupWizard {
         signal: this.buildAbort.signal,
       }, push);
       this.state.notice = `UClangd built: ${result.clangdPath}`;
-      // Ask about the (large) build cache before finishing — the build dir
-      // holds ~15 GB of objects; deleting forces a full rebuild next time.
+      // Ask about the (large) build cache before finishing — deleting it
+      // forces a full rebuild next time. Measure it so the prompt shows
+      // the real footprint instead of a guess.
       this.state.cachePromptBuildDir = result.buildDir;
+      this.state.cacheSizeBytes = dirSizeBytes(result.buildDir);
+      // A successful build is a completed install — surface the restart
+      // prompt now; the cache question renders alongside it.
+      await this.finishSetup();
       this.postHtml();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -541,7 +548,7 @@ export class SetupWizard {
     tools.push(this.reqRow('Compiler cache', true,
       cacheTool ? `${cacheTool} — optional, cuts rebuild time` : 'none found (sccache/ccache) — optional; install for faster rebuilds'));
     const freeGb = diskFreeGb(platform.isWindows ? home : '/');
-    tools.push(this.reqRow('Disk space', freeGb === null || freeGb > 20, freeGb === null ? 'need ~20 GB free for source + build' : `${freeGb.toFixed(0)} GB free — need ~20 GB`));
+    tools.push(this.reqRow('Disk space', freeGb === null || freeGb > 10, freeGb === null ? 'need ~10 GB free for source + build' : `${freeGb.toFixed(0)} GB free — need ~10 GB`));
 
     const detected = snap?.clangd?.kind === 'uclangd' ? snap.clangd : null;
     // Which card actually provides the active backend? A custom path wins
@@ -596,17 +603,17 @@ export class SetupWizard {
       ${!managedActive && this.state.update?.available
         ? `<div class="uc-card-status" style="color:var(--vscode-charts-blue,#3794ff)">⬆ Update available — remote build <code>${esc((this.state.update.remoteCommit ?? '').slice(0, 8))}</code>${this.state.update.remoteAt ? ` · ${esc(this.state.update.remoteAt.slice(0, 10))}` : ''}</div>`
         : ''}
-      ${!managedActive && (this.state.busy === 'download'
+      ${!managedActive ? (this.state.busy === 'download'
           ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
           : dlAsset
             ? `<div class="uc-card-btns"><button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>${this.state.update?.available ? 'Update &amp; Install' : 'Download &amp; Install'}</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
-            : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>')}
+            : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>') : ''}
     </div>`);
 
     // Card 2 — source build
     cards.push(`<div class="uc-card">
       <div class="uc-card-head"><strong>Build UClangd from source</strong></div>
-      <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(homeRel(installDir))}</code>.<br>Source + build cache (~20 GB): <code>${esc(homeRel(srcDir))}</code></div>
+      <div class="uc-card-desc">For platforms without a prebuilt, or to pin a custom revision. Needs the tools above; first build takes ~30–90 min. Installs to <code>${esc(homeRel(installDir))}</code>.<br>Source + build cache (~10 GB): <code>${esc(homeRel(srcDir))}</code></div>
       ${detected && !this.state.busy ? '' :
         this.state.busy === 'build'
           ? `${oprogHtml}<div class="uc-card-status">Building…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel build</button></div>`
@@ -640,7 +647,7 @@ export class SetupWizard {
     if (this.state.cachePromptBuildDir) {
       cards.push(`<div class="uc-card">
         <div class="uc-card-head"><strong>Build cache</strong></div>
-        <div class="uc-card-desc">The CMake build directory (~15 GB of objects) can be kept for fast incremental rebuilds, or deleted to save disk. The source checkout is kept either way.</div>
+        <div class="uc-card-desc">The CMake build directory (${this.state.cacheSizeBytes ? `${fmtBytes(this.state.cacheSizeBytes)} of objects` : '~5 GB of objects'}) can be kept for fast incremental rebuilds, or deleted to save disk. The source checkout is kept either way.</div>
         <div class="uc-card-btns">
           <button class="uc-btn primary" data-action="keep-cache">Keep build cache</button>
           <button class="uc-btn" data-action="drop-cache">Delete build dir</button>
@@ -662,7 +669,6 @@ export class SetupWizard {
       <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}</div>
     <div class="uc-col"><h3>clangd backend</h3>${cards.join('')}</div>
   </div>
-  ${oprogHtml}
   ${logHtml}
   <h3 class="uc-mt">Engine Indexing <span class="uc-hint">— optional, not required</span></h3>
   <div class="uc-card">
