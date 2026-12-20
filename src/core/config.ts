@@ -37,7 +37,7 @@ function read<T>(key: string, fallback: T): T {
 }
 
 export function getConfig(): UConnectConfig {
-  const workers = Math.max(0, read<number>('clangdIndexWorkers', 1));
+  const workers = Math.max(0, read<number>('clangdIndexWorkers', 3));
   return {
     uclangdPath: read<string>('uclangdPath', ''),
     engineSearchPaths: read<string[]>('engineSearchPaths', []),
