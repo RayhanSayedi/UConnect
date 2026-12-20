@@ -213,7 +213,7 @@ export class SetupWizard {
         this.postHtml();
         return;
       case 'open-release':
-        await vscode.env.openExternal(vscode.Uri.parse('https://github.com/RayhanSayedi/UClangd/releases/tag/uclangd-latest'));
+        await vscode.env.openExternal(vscode.Uri.parse('https://github.com/RayhanSayedi/UClangd'));
         return;
       case 'clean-all':
         this.state.cleanItems = this.collectCleanable();
