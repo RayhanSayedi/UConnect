@@ -643,7 +643,7 @@ function render() {
     if (s.engineIndexerAvailable) {
       html += '<button class="uc-btn uc-btn-ring" data-action="' + (eib.paused ? 'engine-index-resume' : 'engine-index-pause') + '">' +
         icon(eib.paused ? 'debug-continue' : 'debug-pause') + (eib.paused ? 'Resume Engine Index' : 'Pause Engine Index') + '</button>';
-      html += '<button class="uc-btn uc-btn-ring danger" data-action="engine-index-stop" title="Stop all clangd-indexer processes — committed chunks are kept for resume">' + icon('debug-stop') + 'Stop Engine Index</button>';
+      html += '<button class="uc-btn uc-btn-ring danger" data-action="engine-index-stop" title="Stop all clangd-indexer processes — committed chunks are kept for resume. To rebuild from scratch, run command: UConnect: Build Engine Index">' + icon('debug-stop') + 'Stop Engine Index</button>';
     } else {
       const noIdxTip = 'Requires clangd-indexer — install UClangd via Setup first';
       html += '<button class="uc-btn uc-btn-ring" disabled title="' + esc(noIdxTip) + '">' +

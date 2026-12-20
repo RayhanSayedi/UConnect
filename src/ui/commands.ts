@@ -16,6 +16,7 @@ import { probeToolVersion } from '../clangd/discovery';
 import {
   detectEngineIndex,
   discardEngineIndexBuild,
+  engineIndexBuildProgress,
   findClangdIndexer,
   findEngineIndexTarget,
   readEngineIndexBuild,
@@ -231,32 +232,23 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
     const existingState = readEngineIndexBuild(engine);
     if (existingState && existingState.status !== 'ready') {
-      // A resumable build exists — offer Resume vs Rebuild.
-      const pct = existingState.headerCount > 0
-        ? ` (${Math.round((100 * existingState.doneHeaders) / existingState.headerCount)}% done)`
+      // A resumable build exists — offer to delete it and start fresh.
+      // Live progress comes from progress.json + .done markers, not the
+      // static state file (which only updates on control actions).
+      const live = engineIndexBuildProgress(engine);
+      const pct = live && live.total > 0
+        ? ` (${Math.round((100 * live.done) / live.total)}% done)`
         : '';
       const pick = await vscode.window.showWarningMessage(
         `An engine index build already exists${pct}.\n\n` +
-        `Status: ${existingState.status} — ${existingState.doneHeaders}/${existingState.headerCount} headers committed in ${existingState.doneChunks}/${existingState.totalChunks} chunks.\n\n` +
-        'Resume continues from the last committed chunk — it does NOT start over.',
+        `Status: ${existingState.status} — ${live?.done ?? existingState.doneHeaders}/${live?.total ?? existingState.headerCount} headers committed in ${live?.doneChunks ?? existingState.doneChunks}/${live?.totalChunks ?? existingState.totalChunks} chunks.\n\n` +
+        'Delete discards ALL committed chunks and starts over. Use the dashboard Resume button to continue instead.',
         { modal: true },
-        'Resume', 'Rebuild', 'Cancel',
+        'Delete & Rebuild', 'Cancel',
       );
       if (pick === 'Cancel' || !pick) return;
-      if (pick === 'Resume') {
-        const res = await resumeEngineIndexBuild(engine, {
-          resolveIndexer: () => findClangdIndexer(
-            snap.clangd?.path ?? null, config.clangdIndexerPath, ctx.managedIndexerDir, platform,
-          ),
-        });
-        if (res.ok) {
-          vscode.window.showInformationMessage(`UConnect: ${res.message}`);
-        } else {
-          vscode.window.showErrorMessage(`UConnect: ${res.message}`);
-        }
-        return;
-      }
-      // Rebuild: discard all committed chunks and start fresh.
+      // Delete: discard all committed chunks, then fall through to the
+      // normal build confirmation below.
       discardEngineIndexBuild(engine);
     } else if (engineIndexBuildActive(engine)) {
       vscode.window.showInformationMessage('UConnect: an engine index build is already running — track it in the Indexing panel.');
