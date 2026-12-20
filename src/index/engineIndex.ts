@@ -10,7 +10,7 @@ import {
   EngineIndexDriverProgress,
   EngineIndexPathsV2,
 } from './engineIndexTypes';
-import { UConnectConfig } from '../core/config';
+import { UConnectConfig, getConfig } from '../core/config';
 import { Logger } from '../core/logger';
 import { PlatformInfo } from '../platform/paths';
 import {
@@ -1139,7 +1139,13 @@ export async function resumeEngineIndexBuild(
     return { ok: false, code: 'NO_INDEXER', message: 'clangd-indexer not found — cannot resume the build.' };
   }
   try {
-    const pid = launchEngineIndexDriver(engine, indexer, st.threads);
+    // Use current config for thread count — allows users to change
+    // engineIndexThreads and resume with the new value.
+    const cfg = getConfig();
+    const threads = cfg.engineIndexThreads > 0
+      ? cfg.engineIndexThreads
+      : Math.max(1, Math.min(8, os.cpus().length, Math.floor(os.totalmem() / (2 * 1024 ** 3))));
+    const pid = launchEngineIndexDriver(engine, indexer, threads);
     if (pid < 0) {
       return { ok: true, state: st, message: 'Engine index driver is already active — it will continue from committed chunks.' };
     }
@@ -1151,6 +1157,7 @@ export async function resumeEngineIndexBuild(
       procStartTicks: ticks,
       bootId: linuxBootId(),
       indexerPath: indexer,
+      threads,
       restarts: st.restarts + 1,
       error: null,
     });
