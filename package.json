@@ -248,7 +248,6 @@
           "type": "number",
           "default": 1,
           "minimum": 0,
-          "maximum": 8,
           "description": "Number of clangd background index workers. 0 disables background indexing. Conservative default of 1 for modest hardware."
         },
       "uconnect.clangdIndexPriority": {

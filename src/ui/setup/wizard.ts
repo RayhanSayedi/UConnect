@@ -215,7 +215,7 @@ export class SetupWizard {
       case 'set-index-workers': {
         const n = typeof sel === 'number' ? sel : parseInt(String(sel), 10);
         if (!Number.isFinite(n)) { this.postHtml(); return; }
-        const clamped = Math.max(0, Math.min(8, Math.round(n)));
+        const clamped = Math.max(0, Math.round(n));
         await vscode.workspace.getConfiguration('uconnect').update('clangdIndexWorkers', clamped, vscode.ConfigurationTarget.Global);
         this.state.notice = `clangd index workers set to ${clamped}. Restart clangd to apply.`;
         this.postHtml();
@@ -595,7 +595,7 @@ export class SetupWizard {
     const installDir = uclangdInstallDir(platform);
     const { destDir: srcDir } = this.sourceDirInfo();
     const cpus = os.cpus().length;
-    const maxWorkers = Math.min(cpus, 8);
+    const maxWorkers = cpus;
     const suggested = cpus <= 6 ? Math.max(1, Math.floor(cpus * 0.75))
       : cpus < 12 ? Math.max(1, Math.floor(cpus * 0.5))
       : 8;
