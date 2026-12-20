@@ -236,6 +236,15 @@ export class SetupWizard {
         this.postHtml();
         return;
       }
+      case 'set-engine-index-threads': {
+        const n = typeof sel === 'number' ? sel : parseInt(String(sel), 10);
+        if (!Number.isFinite(n)) { this.postHtml(); return; }
+        const clamped = Math.max(0, Math.min(8, Math.round(n)));
+        await vscode.workspace.getConfiguration('uconnect').update('engineIndexThreads', clamped, vscode.ConfigurationTarget.Global);
+        this.state.notice = `engine index threads set to ${clamped === 0 ? 'auto' : clamped}. Applies to the next engine index build.`;
+        this.postHtml();
+        return;
+      }
       case 'open-release':
         await vscode.env.openExternal(vscode.Uri.parse('https://github.com/RayhanSayedi/UClangd'));
         return;
@@ -731,6 +740,16 @@ export class SetupWizard {
           </select>
           <span class="uc-hint" style="align-self:center">also in Settings → UConnect › Clangd Index Workers</span>
         </div>
+      </div>
+      <h3 class="uc-mt">engine index threads <span class="uc-hint">(Build Engine Index)</span></h3>
+      <div class="uc-card">
+        <div class="uc-card-desc">Worker threads for the engine index build (clangd-indexer). Each worker uses ~1 GB RAM. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected. 0 = automatic (recommended). Increase for faster builds if you have ample RAM.</div>
+        <div class="uc-card-btns">
+          <select id="uc-engine-index-threads" class="uc-select">
+            ${Array.from({ length: 9 }, (_, i) => `<option value="${i}"${i === cfg.engineIndexThreads ? ' selected' : ''}>${i === 0 ? '0 (auto)' : i}</option>`).join('')}
+          </select>
+          <span class="uc-hint" style="align-self:center">also in Settings → UConnect › Engine Index Threads</span>
+        </div>
       </div></div>
     <div class="uc-col"><h3>clangd backend</h3>${cards.join('')}</div>
   </div>
@@ -855,6 +874,10 @@ document.addEventListener('change', (ev) => {
   if (!(t instanceof HTMLElement)) return;
   if (t.id === 'uc-index-workers') {
     vscode.postMessage({ type: 'action', id: 'set-index-workers', sel: parseInt(t.value, 10) });
+    return;
+  }
+  if (t.id === 'uc-engine-index-threads') {
+    vscode.postMessage({ type: 'action', id: 'set-engine-index-threads', sel: parseInt(t.value, 10) });
     return;
   }
   const boxes = [...document.querySelectorAll('.uc-clean-check')];

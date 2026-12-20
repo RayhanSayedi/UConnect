@@ -281,7 +281,7 @@
           "default": 0,
           "minimum": 0,
           "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8],
-          "description": "Worker threads for the engine index build. Each worker is a full clang instance using ~3-4 GB RAM. 0 = automatic (recommended): UConnect picks a safe count based on your CPU cores and available memory. Increase only if you have ample RAM."
+          "description": "Worker threads for the engine index build. Each worker is a clang instance using ~1 GB RAM. 0 = automatic (recommended): UConnect picks a safe count based on your CPU cores and available memory. Increase for faster builds if you have ample RAM."
         },
       "uconnect.clangdStandard": {
           "type": "string",

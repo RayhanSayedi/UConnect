@@ -1237,11 +1237,11 @@ export function startEngineIndexBuild(
   try { fs.rmSync(p.tmpIdxPath, { force: true }); } catch { /* ignore */ }
 
   const prev = readEngineIndexBuild(engine);
-  // ~6 GB per worker budget — 2 workers on 16 GB, leaving headroom for
-  // VS Code + clangd + the merge stage.
+  // ~2 GB per worker budget — measured ~0.7-0.8 GB per clangd-indexer
+  // worker on engine headers. Leaves headroom for VS Code + clangd.
   const threads = config.engineIndexThreads > 0
     ? config.engineIndexThreads
-    : Math.max(1, Math.min(8, os.cpus().length, Math.floor(os.totalmem() / (6 * 1024 ** 3))));
+    : Math.max(1, Math.min(8, os.cpus().length, Math.floor(os.totalmem() / (2 * 1024 ** 3))));
 
   const pid = launchEngineIndexDriver(engine, indexerPath, threads);
   if (pid < 0) throw new Error('Another engine index driver is already running for this engine.');
