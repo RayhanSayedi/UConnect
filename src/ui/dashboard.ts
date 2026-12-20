@@ -492,7 +492,7 @@ function render() {
   if (s.isBuilding && !s.buildCardHidden) {
     const target = s.buildingTarget || 'target';
     html += '<div class="uc-build-card">' +
-      '<div class="uc-build-card-title">' + icon('sync') + ' uc-spin Building ' + esc(target) + '…</div>' +
+      '<div class="uc-build-card-title"><span class="codicon codicon-sync uc-spin"></span> Building ' + esc(target) + '…</div>' +
       '<div class="uc-build-card-actions">' +
       '<button class="uc-btn" data-action="cancel-build">' + icon('debug-stop') + 'Cancel</button>' +
       '<button class="uc-btn" data-action="hide-build-card">' + icon('close') + 'Hide</button>' +

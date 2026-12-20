@@ -144,10 +144,12 @@ export class UbtRunner {
   async cancel(): Promise<void> {
     if (this.current) {
       this.cancelRequested = true;
+      log.info(`Cancelling UBT build (pid ${this.current.pid})`);
       this.killProcessTree(this.current, 'SIGTERM');
       setTimeout(() => {
         const proc = this.current;
         if (proc) {
+          log.info(`Force-killing UBT build after grace period (pid ${proc.pid})`);
           try { this.killProcessTree(proc, 'SIGKILL'); } catch { /* already dead */ }
         }
       }, 5000);
@@ -168,14 +170,21 @@ export class UbtRunner {
     if (!proc.pid) return;
     if (getPlatform().isWindows) {
       const force = signal === 'SIGKILL' ? ' /F' : '';
-      exec(`taskkill /T${force} /PID ${proc.pid}`, () => { /* ignore errors */ });
+      log.info(`taskkill /T${force} /PID ${proc.pid}`);
+      exec(`taskkill /T${force} /PID ${proc.pid}`, (err) => {
+        if (err) log.warn(`taskkill failed: ${err.message}`);
+      });
       return;
     }
     try {
       // Negative PID = process group.
+      log.info(`kill -${signal} -${proc.pid} (process group)`);
       process.kill(-proc.pid, signal);
-    } catch {
-      // Fallback if the group is gone but the process is still alive.
+    } catch (e) {
+      log.warn(`process group kill failed (${e instanceof Error ? e.message : e}), trying pkill fallback`);
+      // Fallback: pkill by process group, then by parent pid recursively.
+      const sig = signal === 'SIGKILL' ? 'KILL' : 'TERM';
+      exec(`pkill -${sig} -g ${proc.pid} 2>/dev/null || pkill -${sig} -P ${proc.pid} 2>/dev/null || true`, () => { /* ignore */ });
       try { proc.kill(signal); } catch { /* already dead */ }
     }
   }

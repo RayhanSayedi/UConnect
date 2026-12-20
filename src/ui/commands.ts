@@ -194,6 +194,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       vscode.window.showInformationMessage('UConnect: no build is running.');
       return;
     }
+    vscode.window.setStatusBarMessage('UConnect: cancelling build…', 3000);
     await ctx.ubtRunner.cancel();
   }));
 
