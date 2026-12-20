@@ -743,7 +743,7 @@ export class SetupWizard {
       </div>
       <h3 class="uc-mt">engine index threads <span class="uc-hint">(Build Engine Index)</span></h3>
       <div class="uc-card">
-        <div class="uc-card-desc">Worker threads for the engine index build (clangd-indexer). Each worker uses ~1 GB RAM. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected. 0 = automatic. Increase for faster builds if you have ample RAM. Applies to the next engine index build — stop and resume the current one to change it.</div>
+        <div class="uc-card-desc">Worker threads for the engine index build (clangd-indexer). Each worker uses ~1 GB RAM. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected. Increase for faster builds if you have ample RAM. Applies to the next engine index build — stop and resume the current one to change it.</div>
         <div class="uc-card-btns">
           <select id="uc-engine-index-threads" class="uc-select">
             ${Array.from({ length: maxWorkers + 1 }, (_, i) => `<option value="${i}"${i === cfg.engineIndexThreads ? ' selected' : ''}>${i === 0 ? 'Auto' : i}</option>`).join('')}
