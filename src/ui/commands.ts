@@ -283,6 +283,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       'This runs clangd-indexer over ~28k engine headers in resumable chunks — ' +
       'it can take HOURS on first build. It runs at low priority and the result ' +
       'is shared by every project on this engine.\n\n' +
+      'For faster builds, open Settings and increase "UConnect › Clangd Index Workers" ' +
+      '(uconnect.clangdIndexWorkers) to match your CPU cores.\n\n' +
       'Progress is checkpointed per chunk: pausing, VS Code restarts, PC ' +
       'reboots and crashes all resume from the last committed chunk.',
       { modal: true },
@@ -578,27 +580,15 @@ async function runBuild(ctx: CommandContext, kind: 'editor' | 'game', actionId?:
   if (actionId) ctx.setActionBusy?.(actionId, true);
   ctx.buildDiagnostics.clear();
   try {
-    const result = await vscode.window.withProgress(
+    const result = await ctx.ubtRunner.build(
       {
-        // Notification (not Window) so build progress doesn't spawn a
-        // separate status-bar item — the Hub already reports it.
-        location: vscode.ProgressLocation.Notification,
-        title: `UConnect: building ${target.name}…`,
-        cancellable: true,
+        target,
+        engine: snap.engine!,
+        projectUprojectPath: snap.project!.uprojectPath,
+        config,
+        kind,
       },
-      async (_p, token) => {
-        return ctx.ubtRunner.build(
-          {
-            target,
-            engine: snap.engine!,
-            projectUprojectPath: snap.project!.uprojectPath,
-            config,
-            kind,
-          },
-          (_channel, text) => ctx.buildDiagnostics.feed(text),
-          token,
-        );
-      },
+      (_channel, text) => ctx.buildDiagnostics.feed(text),
     );
     ctx.buildDiagnostics.publish();
     const outcome = result.success ? 'success' : result.cancelled ? 'cancelled' : 'failed';

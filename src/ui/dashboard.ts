@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
+import * as nodePath from 'path';
 import { ViewState } from './state';
-import { listSourceDir as listSourceEntries } from './sourceTree';
+import { listSourceDir as listSourceEntries, sourceRoot } from './sourceTree';
 import { createLogger } from '../core/logger';
 
 const log = createLogger('dashboard');
@@ -159,6 +160,17 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
       case 'copy-path':
         await vscode.env.clipboard.writeText(path);
         return;
+      case 'copy-relative-path': {
+        const projectDir = this.getState().snapshot?.project?.projectDir ?? null;
+        const root = sourceRoot(projectDir);
+        if (!root) {
+          vscode.window.showWarningMessage('UConnect: no project resolved.');
+          return;
+        }
+        const rel = nodePath.relative(root, path).split(nodePath.sep).join('/');
+        await vscode.env.clipboard.writeText(rel);
+        return;
+      }
       case 'new-file':
       case 'new-folder': {
         if (!isDir) return;
@@ -831,6 +843,7 @@ function showCtxMenu(x, y, path, kind) {
     menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('Reveal in File Explorer', '', 'reveal', path, kind));
     menu.appendChild(ctxItem('Copy Path', '', 'copy-path', path, kind));
+    menu.appendChild(ctxItem('Copy Relative Path', '', 'copy-relative-path', path, kind));
     menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('Rename…', '', 'rename', path, kind));
     menu.appendChild(ctxItem('Delete', 'move to trash', 'delete', path, kind));
@@ -840,6 +853,7 @@ function showCtxMenu(x, y, path, kind) {
     menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('Reveal in File Explorer', '', 'reveal', path, kind));
     menu.appendChild(ctxItem('Copy Path', '', 'copy-path', path, kind));
+    menu.appendChild(ctxItem('Copy Relative Path', '', 'copy-relative-path', path, kind));
     menu.appendChild(ctxSep());
     menu.appendChild(ctxItem('Rename…', '', 'rename', path, kind));
     menu.appendChild(ctxItem('Delete', 'move to trash', 'delete', path, kind));

@@ -700,7 +700,7 @@ export class SetupWizard {
     <div class="uc-card-head"><strong>Shared engine static index</strong><span class="uc-card-status" style="margin:0 0 0 auto">${esc(eiState)}</span></div>
     <div class="uc-card-desc">
       <strong>What it unlocks:</strong> clangd resolves engine headers (CoreUObject, Engine, …) through one shared index instead of re-parsing them inside every project translation unit. That means faster go-to-definition / find-references / hover into engine code, lower RAM per file, and more accurate completions across engine APIs.<br><br>
-      <strong>Cost:</strong> one-time indexer build per engine version (~30–90 min of CPU, several GB of RAM while running, ~10–30 GB disk). The index is reused by every project on that engine and survives VS Code restarts; it is incremental, so engine updates only re-index what changed.<br><br>
+      <strong>Cost:</strong> one-time indexer build per engine version (hours of CPU time, hardware-dependent; several GB of RAM while running, ~5–10 GB disk). The index is reused by every project on that engine and survives VS Code restarts; it is incremental, so engine updates only re-index what changed.<br><br>
       <strong>Without it:</strong> everything still works — clangd falls back to parsing engine headers per file, which is slower and heavier but fully functional.
     </div>
     <div class="uc-card-btns">

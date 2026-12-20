@@ -5,6 +5,10 @@
   "version": "0.5.0",
   "publisher": "rayhansayedi",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RayhanSayedi/UConnect.git"
+  },
   "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.90.0"
