@@ -746,7 +746,7 @@ export class SetupWizard {
         <div class="uc-card-desc">Worker threads for the engine index build (clangd-indexer). Each worker uses ~1 GB RAM. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected. Auto (recommended) picks a safe count. Increase for faster builds if you have ample RAM. Applies to the next engine index build — stop and resume the current one to change it.</div>
         <div class="uc-card-btns">
           <select id="uc-engine-index-threads" class="uc-select">
-            ${Array.from({ length: 9 }, (_, i) => `<option value="${i}"${i === cfg.engineIndexThreads ? ' selected' : ''}>${i === 0 ? 'Auto (recommended)' : i}</option>`).join('')}
+            ${Array.from({ length: 9 }, (_, i) => `<option value="${i}"${i === cfg.engineIndexThreads ? ' selected' : ''}>${i === 0 ? 'Auto' : i}</option>`).join('')}
           </select>
           <span class="uc-hint" style="align-self:center">also in Settings → UConnect › Engine Index Threads</span>
         </div>

@@ -244,9 +244,9 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
         `Status: ${existingState.status} — ${live?.done ?? existingState.doneHeaders}/${live?.total ?? existingState.headerCount} headers committed in ${live?.doneChunks ?? existingState.doneChunks}/${live?.totalChunks ?? existingState.totalChunks} chunks.\n\n` +
         'Delete discards ALL committed chunks and starts over. Use the dashboard Resume button to continue instead.',
         { modal: true },
-        'Delete & Rebuild', 'Cancel',
+        'Delete & Rebuild',
       );
-      if (pick === 'Cancel' || !pick) return;
+      if (!pick) return;
       // Delete: discard all committed chunks, then fall through to the
       // normal build confirmation below.
       discardEngineIndexBuild(engine);
