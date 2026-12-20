@@ -248,7 +248,8 @@
           "type": "number",
           "default": 1,
           "minimum": 0,
-          "description": "Number of clangd background index workers. 0 disables background indexing. Conservative default of 1 for modest hardware."
+          "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+          "description": "Parallel workers clangd uses for background indexing. Higher = faster indexing but more CPU/RAM usage. 0 disables background indexing entirely. The setup wizard suggests a value based on your CPU count. Change it according to your needs."
         },
       "uconnect.clangdIndexPriority": {
           "type": "string",
@@ -279,8 +280,8 @@
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "maximum": 16,
-          "description": "Worker threads for the engine index build (clangd-indexer --execute-concurrency). Each worker is a full clang instance using ~3-4 GB on engine headers. 0 = auto: all CPU cores capped at 8 and by available RAM (~4 GB per worker). The build runs at low OS priority on Linux."
+          "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8],
+          "description": "Worker threads for the engine index build. Each worker is a full clang instance using ~3-4 GB RAM. 0 = automatic (recommended): UConnect picks a safe count based on your CPU cores and available memory. Increase only if you have ample RAM."
         },
       "uconnect.clangdStandard": {
           "type": "string",

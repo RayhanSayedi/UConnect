@@ -16,6 +16,7 @@ import { isCheckout } from '../../uclangd/source';
 const log = createLogger('setup');
 
 export const SETUP_DONE_KEY = 'uconnect.setupDone';
+const WORKERS_SUGGESTED_KEY = 'uconnect.workersSuggested';
 
 export interface SetupDeps {
   context: vscode.ExtensionContext;
@@ -77,6 +78,20 @@ export class SetupWizard {
 
   show(): void {
     void this.refreshUpdateInfo();
+    // Auto-apply the suggested worker count once when the setting is still
+    // at the package default (1). Uses globalState to avoid overriding an
+    // intentional "1" on subsequent wizard opens.
+    const cfg = getConfig();
+    const cpus = os.cpus().length;
+    const suggested = cpus <= 6 ? Math.max(1, Math.floor(cpus * 0.75))
+      : cpus < 12 ? Math.max(1, Math.floor(cpus * 0.65))
+      : 8;
+    const alreadySuggested = this.deps.context.globalState.get<boolean>(WORKERS_SUGGESTED_KEY) === true;
+    if (!alreadySuggested && cfg.clangdIndexWorkers === 1 && suggested !== 1) {
+      void vscode.workspace.getConfiguration('uconnect')
+        .update('clangdIndexWorkers', suggested, vscode.ConfigurationTarget.Global);
+      void this.deps.context.globalState.update(WORKERS_SUGGESTED_KEY, true);
+    }
     if (this.panel) {
       this.panel.reveal();
       this.postHtml();
@@ -712,7 +727,7 @@ export class SetupWizard {
       <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}
       <h3 class="uc-mt">clangd index workers <span class="uc-hint">(background indexing)</span></h3>
       <div class="uc-card">
-        <div class="uc-card-desc">Parallel workers clangd uses for background indexing. Higher = faster indexing but more CPU/RAM usage. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected. 0 disables background indexing entirely.</div>
+        <div class="uc-card-desc">Parallel workers clangd uses for background indexing. Higher = faster indexing but more CPU/RAM usage. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected. 0 disables background indexing entirely. Change it according to your needs.</div>
         <div class="uc-card-btns">
           <select id="uc-index-workers" class="uc-select">
             ${Array.from({ length: maxWorkers + 1 }, (_, i) => `<option value="${i}"${i === workersDefault ? ' selected' : ''}>${i === 0 ? '0 (disabled)' : i}</option>`).join('')}
