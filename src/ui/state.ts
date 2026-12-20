@@ -16,6 +16,8 @@ export interface ViewState {
   buildConfiguration: string;
   /** Name of the UBT target currently building (for the Hub headline). */
   buildingTarget?: string | null;
+  /** Whether the dashboard build-progress card is hidden by the user. */
+  buildCardHidden?: boolean;
   lastBuildResult: string | null;
   index: IndexStatus | null;
   buildHistory: BuildHistoryEntry[];

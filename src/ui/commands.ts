@@ -45,6 +45,7 @@ export interface CommandContext {
   mainLogChannel: vscode.OutputChannel;
   setLastBuildResult: (s: string | null) => void;
   setIsBuilding: (b: boolean, target?: string) => void;
+  setBuildCardHidden?: (hidden: boolean) => void;
   buildDiagnostics: BuildDiagnostics;
   addBuildHistory: (entry: BuildHistoryEntry) => void;
   extensionContext: vscode.ExtensionContext;
@@ -187,6 +188,18 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
   disposables.push(vscode.commands.registerCommand('uconnect.buildEditor', () => runBuild(ctx, 'editor', 'build-editor')));
   disposables.push(vscode.commands.registerCommand('uconnect.buildGame', () => runBuild(ctx, 'game', 'build-game')));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.cancelBuild', async () => {
+    if (!ctx.ubtRunner.isBuilding) {
+      vscode.window.showInformationMessage('UConnect: no build is running.');
+      return;
+    }
+    await ctx.ubtRunner.cancel();
+  }));
+
+  disposables.push(vscode.commands.registerCommand('uconnect.hideBuildCard', () => {
+    ctx.setBuildCardHidden?.(true);
+  }));
 
   disposables.push(vscode.commands.registerCommand('uconnect.openExtensionSettings', () =>
     // Derive the extension id from the running instance — the publisher was

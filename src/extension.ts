@@ -117,6 +117,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let lastBuildResult: string | null = null;
   let isBuilding = false;
   let buildingTarget: string | null = null;
+  let buildCardHidden = false;
   const actionBusy = new Set<string>();
   const buildHistory: BuildHistoryEntry[] = [];
   const notifiedMissingGen = new Set<string>();
@@ -140,6 +141,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     isBuilding,
     buildConfiguration: getConfig().buildConfiguration,
     buildingTarget,
+    buildCardHidden,
     lastBuildResult,
     index: indexMonitor.getStatus(),
     buildHistory: [...buildHistory],
@@ -568,10 +570,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     setIsBuilding: (b: boolean, target?: string) => {
       isBuilding = b;
       buildingTarget = b ? (target ?? null) : null;
+      if (b) buildCardHidden = false;
       void vscode.commands.executeCommand('setContext', 'uconnect.isBuilding', b);
       // A finished build may have regenerated .generated.h files — re-check
       // tracked headers so stale statuses clear (or trigger UHT if not).
       if (!b) uhtService.reanalyzeAll();
+      refreshAll();
+      statusBar.update(getState());
+    },
+    setBuildCardHidden: (hidden: boolean) => {
+      buildCardHidden = hidden;
       refreshAll();
       statusBar.update(getState());
     },
