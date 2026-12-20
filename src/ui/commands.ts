@@ -353,10 +353,11 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     }
     const st = readEngineIndexBuild(engine);
     if (!st || st.status === 'ready') return;
+    const live = engineIndexBuildProgress(engine);
     const proceed = await vscode.window.showWarningMessage(
       'Stop the engine index build?\n\n' +
-      `Committed chunks (${st.doneChunks}/${st.totalChunks}) are KEPT — Resume or Build continues where it stopped.\n\n` +
-      'Use Rebuild (Build Engine Index → Rebuild) to discard all progress.',
+      `Committed chunks (${live?.doneChunks ?? st.doneChunks}/${live?.totalChunks ?? st.totalChunks}) are KEPT — Resume or Build continues where it stopped.\n\n` +
+      'Use command "UConnect: Build Engine Index" → Delete & Rebuild to discard all progress.',
       { modal: true },
       'Stop Build',
     );
