@@ -595,7 +595,14 @@ export class SetupWizard {
     const installDir = uclangdInstallDir(platform);
     const { destDir: srcDir } = this.sourceDirInfo();
     const cpus = os.cpus().length;
-    const suggested = Math.max(1, Math.min(8, Math.floor(cpus * 0.75)));
+    const maxWorkers = Math.min(cpus, 8);
+    const suggested = cpus <= 6 ? Math.max(1, Math.floor(cpus * 0.75))
+      : cpus < 12 ? Math.max(1, Math.floor(cpus * 0.5))
+      : 8;
+    // Show the suggested value when the setting is still at the package
+    // default (1) — first-run users get a sensible recommendation instead
+    // of the conservative floor. Explicit user choices are preserved.
+    const workersDefault = cfg.clangdIndexWorkers === 1 ? suggested : cfg.clangdIndexWorkers;
 
     // Pending clean-all confirmation — replaces the normal layout until
     // the user confirms or cancels.
@@ -705,10 +712,10 @@ export class SetupWizard {
       <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}
       <h3 class="uc-mt">clangd index workers <span class="uc-hint">(background indexing)</span></h3>
       <div class="uc-card">
-        <div class="uc-card-desc">Parallel workers clangd uses for background indexing. Higher = faster indexing but more CPU/RAM usage. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected — ${suggested} is a good starting point (75%). 0 disables background indexing entirely.</div>
+        <div class="uc-card-desc">Parallel workers clangd uses for background indexing. Higher = faster indexing but more CPU/RAM usage. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected. 0 disables background indexing entirely.</div>
         <div class="uc-card-btns">
           <select id="uc-index-workers" class="uc-select">
-            ${Array.from({ length: 9 }, (_, i) => `<option value="${i}"${i === cfg.clangdIndexWorkers ? ' selected' : ''}>${i === 0 ? '0 (disabled)' : i}</option>`).join('')}
+            ${Array.from({ length: maxWorkers + 1 }, (_, i) => `<option value="${i}"${i === workersDefault ? ' selected' : ''}>${i === 0 ? '0 (disabled)' : i}</option>`).join('')}
           </select>
           <span class="uc-hint" style="align-self:center">also in Settings → UConnect › Clangd Index Workers</span>
         </div>
