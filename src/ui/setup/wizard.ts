@@ -597,7 +597,7 @@ export class SetupWizard {
     const cpus = os.cpus().length;
     const maxWorkers = cpus;
     const suggested = cpus <= 6 ? Math.max(1, Math.floor(cpus * 0.75))
-      : cpus < 12 ? Math.max(1, Math.floor(cpus * 0.5))
+      : cpus < 12 ? Math.max(1, Math.floor(cpus * 0.65))
       : 8;
     // Show the suggested value when the setting is still at the package
     // default (1) — first-run users get a sensible recommendation instead
