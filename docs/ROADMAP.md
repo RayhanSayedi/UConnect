@@ -65,4 +65,4 @@ forward declarations and module-level fixes beyond what stock clangd offers.
 - Problem matcher for clangd diagnostics (currently UBT build diagnostics only)
 - Per-target build configuration picker, multi-root workspace polish
 - Windows/macOS platform implementations (paths are abstracted)
-- Marketplace publishing (not planned yet)
+- [x] Marketplace publishing — v1.0.0
