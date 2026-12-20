@@ -212,6 +212,15 @@ export class SetupWizard {
         this.state.notice = 'Custom UClangd path cleared.';
         this.postHtml();
         return;
+      case 'set-index-workers': {
+        const n = typeof sel === 'number' ? sel : parseInt(String(sel), 10);
+        if (!Number.isFinite(n)) { this.postHtml(); return; }
+        const clamped = Math.max(0, Math.min(8, Math.round(n)));
+        await vscode.workspace.getConfiguration('uconnect').update('clangdIndexWorkers', clamped, vscode.ConfigurationTarget.Global);
+        this.state.notice = `clangd index workers set to ${clamped}. Restart clangd to apply.`;
+        this.postHtml();
+        return;
+      }
       case 'open-release':
         await vscode.env.openExternal(vscode.Uri.parse('https://github.com/RayhanSayedi/UClangd'));
         return;
@@ -585,6 +594,8 @@ export class SetupWizard {
     const dlAsset = uclangdReleaseAssetName(platform);
     const installDir = uclangdInstallDir(platform);
     const { destDir: srcDir } = this.sourceDirInfo();
+    const cpus = os.cpus().length;
+    const suggested = Math.max(1, Math.min(8, Math.floor(cpus * 0.75)));
 
     // Pending clean-all confirmation — replaces the normal layout until
     // the user confirms or cancels.
@@ -691,7 +702,17 @@ export class SetupWizard {
   ${this.state.ready ? '<div class="uc-notice">UClangd is ready — restart VS Code to activate it.</div>' : ''}
   <div class="uc-cols">
     <div class="uc-col"><h3>Environment</h3>${reqs.join('')}
-      <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}</div>
+      <h3 class="uc-mt">Source build requirements <span class="uc-hint">(download needs none)</span></h3>${tools.join('')}
+      <h3 class="uc-mt">clangd index workers <span class="uc-hint">(background indexing)</span></h3>
+      <div class="uc-card">
+        <div class="uc-card-desc">Parallel workers clangd uses for background indexing. Higher = faster indexing but more CPU/RAM usage. ${cpus} CPU core${cpus === 1 ? '' : 's'} detected — ${suggested} is a good starting point (75%). 0 disables background indexing entirely.</div>
+        <div class="uc-card-btns">
+          <select id="uc-index-workers" class="uc-select">
+            ${Array.from({ length: 9 }, (_, i) => `<option value="${i}"${i === cfg.clangdIndexWorkers ? ' selected' : ''}>${i === 0 ? '0 (disabled)' : i}</option>`).join('')}
+          </select>
+          <span class="uc-hint" style="align-self:center">also in Settings → UConnect › Clangd Index Workers</span>
+        </div>
+      </div></div>
     <div class="uc-col"><h3>clangd backend</h3>${cards.join('')}</div>
   </div>
   ${logHtml}
@@ -786,6 +807,8 @@ export class SetupWizard {
   .uc-clean-item { padding: 6px 0; border-bottom: 1px solid var(--vscode-widget-border, rgba(128,128,128,.2)); cursor: pointer; display: block; }
   .uc-clean-item.uc-clean-all { border-bottom: 2px solid var(--vscode-widget-border, rgba(128,128,128,.3)); }
   .uc-clean-item code { font-size: 12px; word-break: break-all; }
+  .uc-select { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, rgba(128,128,128,.4)); border-radius: 4px; padding: 4px 8px; font-size: 12px; }
+  .uc-select:focus { outline: 1px solid var(--vscode-focusBorder); }
 </style>
 </head>
 <body>
@@ -811,6 +834,10 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('change', (ev) => {
   const t = ev.target;
   if (!(t instanceof HTMLElement)) return;
+  if (t.id === 'uc-index-workers') {
+    vscode.postMessage({ type: 'action', id: 'set-index-workers', sel: parseInt(t.value, 10) });
+    return;
+  }
   const boxes = [...document.querySelectorAll('.uc-clean-check')];
   if (!boxes.length) return;
   if (t.id === 'uc-clean-all') {
