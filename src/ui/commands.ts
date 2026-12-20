@@ -283,8 +283,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       'This runs clangd-indexer over ~28k engine headers in resumable chunks — ' +
       'it can take HOURS on first build. It runs at low priority and the result ' +
       'is shared by every project on this engine.\n\n' +
-      'For faster builds, open Settings and increase "UConnect › Clangd Index Workers" ' +
-      '(uconnect.clangdIndexWorkers) to match your CPU cores.\n\n' +
+      'For faster builds, open Settings and increase "UConnect › Engine Index Threads" ' +
+      '(uconnect.engineIndexThreads) to match your CPU cores and available RAM.\n\n' +
       'Progress is checkpointed per chunk: pausing, VS Code restarts, PC ' +
       'reboots and crashes all resume from the last committed chunk.',
       { modal: true },
