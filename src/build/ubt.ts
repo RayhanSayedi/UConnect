@@ -1,4 +1,4 @@
-import { spawn, exec, ChildProcess } from 'child_process';
+import { spawn, ChildProcess } from 'child_process';
 import * as vscode from 'vscode';
 import { EngineInfo, BuildTargetInfo } from '../core/types';
 import { UConnectConfig } from '../core/config';
@@ -35,7 +35,6 @@ type OutputSink = (channel: string, text: string) => void;
  */
 export class UbtRunner {
   private current: ChildProcess | null = null;
-  private cancelRequested = false;
   private outputChannel: vscode.OutputChannel;
 
   constructor() {
@@ -84,25 +83,21 @@ export class UbtRunner {
     this.outputChannel.appendLine(`\n=== UConnect build: ${req.target.name} | ${platform} ${req.config.buildConfiguration} ===`);
     this.outputChannel.appendLine(`$ ${commandLine}`);
 
-    this.cancelRequested = false;
     return new Promise<BuildResult>((resolve) => {
-      const isWindows = getPlatform().isWindows;
       const proc = spawn('bash', [launcher, ...args], {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env },
-        // On POSIX, detached:true puts the child in a new process group so we
-        // can kill the whole tree (bash + dotnet + cl.exe) with one signal.
-        detached: !isWindows,
       });
       this.current = proc;
 
+      let cancelled = false;
       const onCancel = () => {
-        this.cancelRequested = true;
+        cancelled = true;
         log.warn('Build cancelled by user, terminating UBT');
-        this.killProcessTree(proc, 'SIGTERM');
+        proc.kill('SIGTERM');
         // Give it a moment then SIGKILL.
         setTimeout(() => {
-          try { this.killProcessTree(proc, 'SIGKILL'); } catch { /* already dead */ }
+          try { proc.kill('SIGKILL'); } catch { /* already dead */ }
         }, 5000);
       };
       token?.onCancellationRequested(onCancel);
@@ -123,7 +118,7 @@ export class UbtRunner {
         resolve({
           success: false,
           exitCode: null,
-          cancelled: this.cancelRequested,
+          cancelled,
           durationMs: Date.now() - started,
           targetName: req.target.name,
         });
@@ -131,7 +126,6 @@ export class UbtRunner {
 
       proc.on('close', (code) => {
         this.current = null;
-        const cancelled = this.cancelRequested;
         const success = code === 0 && !cancelled;
         const durationMs = Date.now() - started;
         log.info(`UBT build finished: ${req.target.name} exit=${code} cancelled=${cancelled} ${durationMs}ms`);
@@ -143,49 +137,7 @@ export class UbtRunner {
 
   async cancel(): Promise<void> {
     if (this.current) {
-      this.cancelRequested = true;
-      log.info(`Cancelling UBT build (pid ${this.current.pid})`);
-      this.killProcessTree(this.current, 'SIGTERM');
-      setTimeout(() => {
-        const proc = this.current;
-        if (proc) {
-          log.info(`Force-killing UBT build after grace period (pid ${proc.pid})`);
-          try { this.killProcessTree(proc, 'SIGKILL'); } catch { /* already dead */ }
-        }
-      }, 5000);
-    }
-  }
-
-  /**
-   * Kill a spawned UBT process and all of its descendants.
-   *
-   * On POSIX we spawn with detached:true, which makes the child a process
-   * group leader. Sending a signal to -pid targets the whole group, so the
-   * bash launcher, dotnet host, and every cl.exe worker die together.
-   *
-   * On Windows there are no Unix process groups; taskkill /T walks the
-   * parent/child tree instead.
-   */
-  private killProcessTree(proc: ChildProcess, signal: 'SIGTERM' | 'SIGKILL'): void {
-    if (!proc.pid) return;
-    if (getPlatform().isWindows) {
-      const force = signal === 'SIGKILL' ? ' /F' : '';
-      log.info(`taskkill /T${force} /PID ${proc.pid}`);
-      exec(`taskkill /T${force} /PID ${proc.pid}`, (err) => {
-        if (err) log.warn(`taskkill failed: ${err.message}`);
-      });
-      return;
-    }
-    try {
-      // Negative PID = process group.
-      log.info(`kill -${signal} -${proc.pid} (process group)`);
-      process.kill(-proc.pid, signal);
-    } catch (e) {
-      log.warn(`process group kill failed (${e instanceof Error ? e.message : e}), trying pkill fallback`);
-      // Fallback: pkill by process group, then by parent pid recursively.
-      const sig = signal === 'SIGKILL' ? 'KILL' : 'TERM';
-      exec(`pkill -${sig} -g ${proc.pid} 2>/dev/null || pkill -${sig} -P ${proc.pid} 2>/dev/null || true`, () => { /* ignore */ });
-      try { proc.kill(signal); } catch { /* already dead */ }
+      try { this.current.kill('SIGTERM'); } catch { /* ignore */ }
     }
   }
 }

@@ -227,12 +227,6 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
       case 'build-launch':
         await vscode.commands.executeCommand('uconnect.buildAndLaunchEditor');
         return;
-      case 'cancel-build':
-        await vscode.commands.executeCommand('uconnect.cancelBuild');
-        return;
-      case 'hide-build-card':
-        await vscode.commands.executeCommand('uconnect.hideBuildCard');
-        return;
       case 'launch-editor':
         await vscode.commands.executeCommand('uconnect.launchEditor');
         return;
@@ -401,11 +395,6 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-ctx-item:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, var(--vscode-foreground)); }
   .uc-ctx-item .uc-ctx-desc { margin-left: auto; color: var(--vscode-descriptionForeground); font-size: 10.5px; padding-left: 14px; }
   .uc-ctx-sep { height: 1px; background: var(--vscode-menu-separatorBackground, rgba(128,128,128,.3)); margin: 4px 6px; }
-
-  .uc-build-card { background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background)); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.3)); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
-  .uc-build-card-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
-  .uc-build-card-actions { display: flex; gap: 6px; }
-  .uc-build-card-actions .uc-btn { flex: 1; justify-content: center; }
 </style>
 </head>
 <body>
@@ -487,17 +476,6 @@ function render() {
   const s = state;
   const snap = s.snapshot;
   let html = '';
-
-  // ── Build progress card ─────────────────────────────────────────
-  if (s.isBuilding && !s.buildCardHidden) {
-    const target = s.buildingTarget || 'target';
-    html += '<div class="uc-build-card">' +
-      '<div class="uc-build-card-title"><span class="codicon codicon-sync uc-spin"></span> Building ' + esc(target) + '…</div>' +
-      '<div class="uc-build-card-actions">' +
-      '<button class="uc-btn" data-action="cancel-build">' + icon('debug-stop') + 'Cancel</button>' +
-      '<button class="uc-btn" data-action="hide-build-card">' + icon('close') + 'Hide</button>' +
-      '</div></div>';
-  }
 
   // ── Status ──────────────────────────────────────────────────────
   html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Status</span></div>' +
