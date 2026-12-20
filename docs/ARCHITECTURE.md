@@ -2,7 +2,7 @@
 
 UConnect is a VS Code extension providing an Unreal Engine-focused development
 environment. Phase 1 goal: a fast, reliable Unreal C++ dev environment on Linux
-(CachyOS) that can grow toward a Rider alternative.
+(CachyOS) that can grow into a full UE C++ IDE experience.
 
 ## Layering
 

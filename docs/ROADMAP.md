@@ -43,7 +43,7 @@ after UHT runs (UBT build / editor). Until then clangd reports
 
 ## Milestone 8 — Code actions ✅
 Problem: clangd's only quick fix for unknown types is `#include`; users want
-forward declarations and module-level fixes like Rider.
+forward declarations and module-level fixes beyond what stock clangd offers.
 
 - [x] "Forward declare 'X'" code action for unknown-type diagnostics
       (inserts `class X;` after the include block).

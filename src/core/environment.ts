@@ -248,7 +248,7 @@ export async function buildEnvSnapshot(
     if (sourceDb) {
       const flags = managedDbFlags(config);
       if (config.clangdEngineIncludes && engine) {
-        // Rider-like visibility: resolve headers from engine modules/plugins
+        // Broad engine visibility: resolve headers from engine modules/plugins
         // even when they aren't declared dependencies of the project module.
         const platformDir = workspace.platform.isWindows ? 'Windows'
           : workspace.platform.isMac ? 'Mac' : 'Linux';

@@ -45,4 +45,4 @@ Target hardware: Intel i5-4670 (4 threads), 15 GiB RAM, CachyOS.
   SharedPCH (~365 include dirs). First open of each .cpp pays this once;
   clangd caches preambles in `.cache/clangd`.
 - ~4 GB clangd RSS with full engine index: expected for UE-scale codebases.
-  Rider/VS use comparable or more. Disable background index if RAM-constrained.
+  Comparable tools use similar or more RAM. Disable background index if RAM-constrained.

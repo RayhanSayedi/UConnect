@@ -281,7 +281,7 @@ const headerCache = new Map<string, string[]>();
 
 /**
  * All .h/.hpp files under the engine's Public/Classes include dirs —
- * the set of headers worth indexing for Rider-like completion.
+ * the set of headers worth indexing for broad engine completion.
  * Excludes UHT/Intermediate trees and .generated.h fragments.
  */
 export function engineHeaderFiles(engineRoot: string, platformDir: string): string[] {
@@ -313,8 +313,8 @@ export function engineHeaderFiles(engineRoot: string, platformDir: string): stri
 
   for (const dir of info.dirs) {
     // Skip UHT dirs (they live under */Inc/*/UHT) — generated fragments,
-    // not real translation units. Skip ThirdParty too — Rider excludes it
-    // by default and it accounts for a large share of engine headers.
+    // not real translation units. Skip ThirdParty too — it accounts for a
+    // large share of engine headers and is rarely needed for game code.
     if (/[\\/]Inc[\\/]/.test(dir) || dir.endsWith(`${path.sep}UHT`)) continue;
     if (dir.split(path.sep).includes('ThirdParty')) continue;
     walk(dir);
