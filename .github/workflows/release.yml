@@ -25,14 +25,13 @@ jobs:
       - name: Rename vsix to match tag
         run: |
           VSIX=$(ls uconnect-*.vsix | head -1)
-          TARGET="uconnect-${GITHUB_REF_NAME#v}.vsix"
-          # vsce already names the file after package.json — only move when
-          # the tag version differs, and mv (not cp) so the glob below can't
-          # attach two assets.
-          [ "$VSIX" = "$TARGET" ] || mv "$VSIX" "$TARGET"
+          # vsce names the file after package.json's lowercase `name` —
+          # mv to the display-cased release asset name. mv (not cp) so the
+          # glob below can't attach two assets.
+          mv "$VSIX" "UConnect-${GITHUB_REF_NAME#v}.vsix"
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
-          files: uconnect-*.vsix
+          files: UConnect-*.vsix
           generate_release_notes: true
