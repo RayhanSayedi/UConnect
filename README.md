@@ -1,7 +1,4 @@
 # UConnect
-
-*Developed with AI assistance.*
-
 No lock-in or AI subscription selling scheme.  
 Fully open-source, all-in-one extension for Unreal Engine C++ development in VS Code. At its core is UE-specific intelligence: UConnect manages its own clangd fork (UClangd) with Unreal-aware completion, specifier help, and quick fixes that understand `.Build.cs` and `.uproject` — so code intelligence works the moment you open a file, with no clangd config to write.
 
@@ -57,3 +54,5 @@ Everything lives under `uconnect.*`. The setup wizard picks sane defaults for yo
 ## License
 
 MIT. UClangd, the clangd backend this extension installs and drives, is a separate project under Apache-2.0 with LLVM Exceptions — see [RayhanSayedi/UClangd](https://github.com/RayhanSayedi/UClangd).
+
+[Developed with AI assistance]
