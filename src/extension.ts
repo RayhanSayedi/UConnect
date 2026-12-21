@@ -724,9 +724,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   // Check for a newer UClangd prebuilt once shortly after activation, then
-  // every 3 h — a single manifest fetch, so cheap enough to keep live.
+  // every 2 h — a single manifest fetch, so cheap enough to keep live.
   setTimeout(() => refreshUclangdUpdate(), 3000);
-  const updateCheckTimer = setInterval(() => refreshUclangdUpdate(), 3 * 60 * 60 * 1000);
+  const updateCheckTimer = setInterval(() => refreshUclangdUpdate(), 2 * 60 * 60 * 1000);
   context.subscriptions.push({ dispose: () => clearInterval(updateCheckTimer) });
 
   // Quick fixes for unknown type names: "Add #include" (via clangd index)
