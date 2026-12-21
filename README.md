@@ -1,49 +1,49 @@
 # UConnect
 
-Unreal Engine tooling for VS Code. UConnect finds your engine and project, generates the compilation database, runs UBT builds, and manages its own clangd fork (UClangd) so C++ IntelliSense works the way Unreal expects — engine-wide completion, UE specifier help, and quick fixes that know about `.Build.cs` and `.uproject`.
+An all-in-one extension for Unreal Engine C++ development in VS Code. At its core is UE-specific intelligence: UConnect manages its own clangd fork (UClangd) with Unreal-aware completion, specifier help, and quick fixes that understand `.Build.cs` and `.uproject` — so code intelligence works the moment you open a file, with no clangd config to write.
 
 ![UConnect setup wizard and status dashboard](https://raw.githubusercontent.com/RayhanSayedi/UConnect/main/docs/assets/uconnect-setup-tab.png)
 
 ## What it does
 
-When you open an Unreal project, UConnect detects the `.uproject`, the engine install, and the toolchain, then sets up everything clangd needs: a normalized compilation database, precompiled headers, and a shared engine index. You get working code intelligence on the first file you open — no `.clangd` config, no `compile_commands.json` wrangling, no extra extensions.
+Open your project's `.code-workspace` file and UConnect takes it from there: it finds the engine, generates the compilation database, builds precompiled headers, and constructs a shared engine index — all behind a minimal UI that keeps the features you need close at hand.
 
-**Builds.** Editor and Game targets are discovered from your `*.Target.cs` files. Build output streams into the dashboard, diagnostics land in the Problems panel, and Build & Launch Editor goes straight from compile to running the editor.
+**Builds.** Editor and Game targets are discovered from your `*.Target.cs` files. Build output streams into the dashboard, diagnostics land in the Problems panel, and Build & Launch Editor goes straight from compile to a running editor.
 
-**Code intelligence.** UClangd is a clangd fork with Unreal-specific additions: completion for UE specifiers like `UPROPERTY` and `UFUNCTION`, engine-wide symbol lookup, and signature help that survives template arguments.
+**Code intelligence.** This is the highlight. UClangd completes UE specifiers like `UPROPERTY` and `UFUNCTION` with descriptions, resolves engine-wide symbols, and keeps signature help working inside template arguments.
 
 ![UE specifier completion in VS Code](https://raw.githubusercontent.com/RayhanSayedi/UConnect/main/docs/assets/uconnect-ue-specifiers.gif)
 
-**Quick fixes.** When clangd hits an unknown type, UConnect offers fixes stock clangd can't: forward declare it, add the owning module to your `.Build.cs`, enable the owning plugin in your `.uproject`, or jump to the header. Missing `.generated.h` files trigger an automatic UHT run instead of leaving red squiggles.
+**Quick fixes.** When clangd reports an unknown type, UConnect inserts the correct `#include` for the declaring header — resolved across your project and the whole engine, including headers you didn't know existed.
 
-**Class wizard.** Right-click a folder in the dashboard's source tree and pick *Add Class...* to get an editor-style generator with a searchable catalog of every UCLASS in the engine.
+**Class wizard.** Right-click a folder in the dashboard's source tree and pick *Add Class...* for an editor-style generator with a searchable catalog of every UCLASS in the engine.
 
 ![Add C++ Class wizard](https://raw.githubusercontent.com/RayhanSayedi/UConnect/main/docs/assets/uconnect-add-class.gif)
 
-**Dashboard.** A sidebar panel shows environment status, clangd indexing progress, source tree, and build controls. There's also a native tree-view fallback if you want near-zero overhead.
+**Dashboard.** One sidebar panel for environment status, clangd indexing progress, the source tree, and build controls — everything in a single glanceable place.
 
-**Color schemes.** Twelve bundled editor palettes — Rider, GitHub, One Dark/Light, Monokai, Solarized — via *UConnect: Select Editor Color Scheme*.
+**Color schemes.** Twelve bundled editor palettes — Rider, GitHub, One Dark/Light, Monokai, Solarized — switchable from the command palette.
 
 ## Requirements
 
 - VS Code 1.90+
 - Unreal Engine 5.9 (other 5.x versions use the same adapter)
-- Linux — developed and tested on CachyOS/Ubuntu-family, glibc ≥ 2.39 for the prebuilt binaries. Windows and macOS binaries are published but less battle-tested.
-- .NET SDK (comes with the engine; UBT uses it automatically)
+- Supported platforms: Linux, Windows, macOS. Developed and tested on Linux; Windows and macOS binaries are published but less battle-tested.
 
 ## Install
 
-Search for **UConnect** by `rayhansayedi` in the Extensions view, or install the VSIX:
+From the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=rayhansayedi.uconnect) — search **UConnect** by `rayhansayedi` — or download the `.vsix` from [GitHub Releases](https://github.com/RayhanSayedi/UConnect/releases):
 
 ```bash
-npm run package   # produces uconnect-<version>.vsix
 code --install-extension uconnect-<version>.vsix
 ```
 
+Or in VS Code: Extensions view → `...` → *Install from VSIX…*
+
 ## Getting started
 
-1. Open your `.uproject` folder.
-2. Run **UConnect: Open Setup** — the wizard detects everything, offers to install UClangd, and generates the compilation database.
+1. Open your project's `.code-workspace` file (the one generated next to your `.uproject`).
+2. Run **UConnect: Open Setup** — the wizard detects your engine and project, offers to install UClangd, and generates the compilation database.
 3. Open a `.cpp` or `.h` file. clangd starts on its own; the first parse takes a bit while the preamble builds, then indexing runs in the background with live status in the status bar.
 4. Build from the editor title bar, the dashboard, or the command palette (**UConnect: Build Editor** / **Build Game** / **Build & Launch Editor**).
 
