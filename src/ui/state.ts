@@ -31,6 +31,9 @@ export interface ViewState {
   clangdProgress: { title?: string; message?: string; percentage?: number; kind: string; etaMs?: number } | null;
   /** Dashboard action ids currently busy (build-editor, launch-editor, …). */
   actionBusy: string[];
+  /** Newer UClangd prebuilt available (dashboard banner). Null when up to
+      date, not a prebuilt install, or dismissed for this remote commit. */
+  uclangdUpdate: { remoteCommit?: string; remoteAt?: string } | null;
   generatedHeaders: {
     staleCount: number;
     trackedCount: number;

@@ -257,6 +257,12 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
       case 'open-settings':
         await vscode.commands.executeCommand('uconnect.openExtensionSettings');
         return;
+      case 'uclangd-update':
+        await vscode.commands.executeCommand('uconnect.updateUclangd');
+        return;
+      case 'uclangd-update-dismiss':
+        await vscode.commands.executeCommand('uconnect.dismissUclangdUpdate');
+        return;
     }
     log.warn(`unknown dashboard action: ${id}`);
   }
@@ -378,6 +384,16 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
   .uc-issue .uc-issue-fix { color: var(--vscode-textLink-foreground); cursor: pointer; flex: none; }
   .uc-issue .uc-issue-fix:hover { text-decoration: underline; }
 
+  /* UClangd update banner — single dismissible notification at the top */
+  .uc-update { display: flex; align-items: center; gap: 7px; padding: 6px 8px; margin-bottom: 8px; border-radius: 6px; font-size: 11.5px;
+    background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 13%, transparent);
+    border: 1px solid color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 38%, transparent); }
+  .uc-update .uc-update-text { flex: 1; min-width: 0; }
+  .uc-update code { font-size: 10.5px; }
+  .uc-update .uc-btn { padding: 3px 8px; font-size: 11px; flex: none; }
+  .uc-update-x { flex: none; background: none; border: none; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 2px 5px; border-radius: 4px; font-size: 13px; line-height: 1; display: inline-flex; }
+  .uc-update-x:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-foreground); }
+
   .uc-tool-group { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--vscode-descriptionForeground); margin: 8px 0 4px; padding-left: 5px; }
   .uc-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .uc-btn { display: flex; align-items: center; gap: 6px; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.14)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 5px; padding: 6px 9px; font-size: 11.5px; cursor: pointer; text-align: left; }
@@ -476,6 +492,21 @@ function render() {
   const s = state;
   const snap = s.snapshot;
   let html = '';
+
+  // ── UClangd update banner ───────────────────────────────────────
+  // Single notification — extension-side state is null unless an update
+  // exists and this commit hasn't been dismissed.
+  if (s.uclangdUpdate) {
+    const u = s.uclangdUpdate;
+    html += '<div class="uc-update">' +
+      icon('bell') +
+      '<span class="uc-update-text">UClangd update available' +
+        (u.remoteCommit ? ' — <code>' + esc(u.remoteCommit.slice(0, 8)) + '</code>' : '') +
+        (u.remoteAt ? ' · ' + esc(u.remoteAt.slice(0, 10)) : '') + '</span>' +
+      btn('uclangd-update', 'cloud-download', 'Update &amp; Install', 'Download and install the latest UClangd prebuilt, then restart clangd') +
+      '<button class="uc-update-x" data-action="uclangd-update-dismiss" title="Dismiss">×</button>' +
+    '</div>';
+  }
 
   // ── Status ──────────────────────────────────────────────────────
   html += '<div class="uc-section"><div class="uc-section-title"><span class="uc-title-text">Status</span></div>' +

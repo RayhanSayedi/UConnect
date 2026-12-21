@@ -22,6 +22,8 @@ import { registerCommands } from './ui/commands';
 import { UhtService } from './unreal/uhtRunner';
 import { ClassWizard } from './ui/classWizard';
 import { registerQuickFix } from './unreal/quickFix';
+import { checkUclangdUpdate, downloadUclangd } from './uclangd/binary';
+import { uclangdInstallDir } from './uclangd/build/runner';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
 import { probeToolVersion } from './clangd/discovery';
 import {
@@ -125,6 +127,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let lastGenHeaderSig: string | null = null;
   let dbRefreshRestartTimer: NodeJS.Timeout | null = null;
   let lastEditAt = 0;
+  // UClangd update banner state — null unless a newer prebuilt exists and
+  // the user hasn't dismissed this remote commit.
+  let uclangdUpdate: { remoteCommit?: string; remoteAt?: string } | null = null;
+  let uclangdUpdateBusy = false;
+  const UC_UPDATE_DISMISS_KEY = 'uconnect.uclangdUpdateDismissed';
 
   const resolveIndexerPath = () =>
     findClangdIndexer(
@@ -147,6 +154,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     engineIndexBuilding: engineIndexProgress,
     clangdProgress: clangdManager.getWorkProgress(),
     actionBusy: [...actionBusy],
+    uclangdUpdate,
     generatedHeaders: uhtService.status(),
   });
 
@@ -163,6 +171,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     statusBar.update(getState());
     dashboard.push(getState());
     panel.refresh();
+  };
+
+  // UClangd update check — compares the install stamp against the release
+  // manifest. Result feeds the dashboard banner; dismissal is persisted per
+  // remote commit so a newer build re-notifies. In-flight guard keeps the
+  // startup + interval calls from stacking.
+  let uclangdUpdateCheck: Promise<void> | null = null;
+  const refreshUclangdUpdate = (): void => {
+    if (uclangdUpdateCheck) return;
+    uclangdUpdateCheck = (async () => {
+      try {
+        const info = await checkUclangdUpdate(uclangdInstallDir(getPlatform()));
+        const dismissed = context.globalState.get<string>(UC_UPDATE_DISMISS_KEY);
+        const next = info?.available && info.remoteCommit && info.remoteCommit !== dismissed
+          ? { remoteCommit: info.remoteCommit, remoteAt: info.remoteAt }
+          : null;
+        if (JSON.stringify(next) !== JSON.stringify(uclangdUpdate)) {
+          uclangdUpdate = next;
+          refreshAll();
+        }
+      } catch { /* manifest fetch is best-effort */ }
+      finally { uclangdUpdateCheck = null; }
+    })();
   };
 
   // UHT staleness service: watches project Source headers for reflection-thunk
@@ -644,7 +675,59 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('uconnect.openSetup', () => {
       setupWizard.show();
     }),
+    // Dashboard banner actions: install the newer prebuilt in place, or
+    // dismiss the notice for this remote commit only.
+    vscode.commands.registerCommand('uconnect.updateUclangd', async () => {
+      if (uclangdUpdateBusy) return;
+      uclangdUpdateBusy = true;
+      actionBusy.add('uclangd-update');
+      refreshAll();
+      const platform = getPlatform();
+      const abort = new AbortController();
+      try {
+        const result = await vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title: 'UConnect: updating UClangd', cancellable: true },
+          async (progress, token) => {
+            token.onCancellationRequested(() => abort.abort());
+            return downloadUclangd(platform, uclangdInstallDir(platform),
+              (m) => progress.report({ message: m }), undefined, abort.signal);
+          },
+        );
+        const snap = snapshot;
+        if (snap?.clangd) {
+          await clangdManager.restart({
+            clangd: snap.clangd, config: getConfig(), compDb: snap.compDb, engine: snap.engine,
+          });
+        }
+        await refresh();
+        vscode.window.showInformationMessage(`UConnect: UClangd updated (${result.tag}).`);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg !== 'cancelled') {
+          logger.error('uclangd update failed', e);
+          vscode.window.showErrorMessage(`UConnect: UClangd update failed — ${msg}`);
+        }
+      } finally {
+        uclangdUpdateBusy = false;
+        actionBusy.delete('uclangd-update');
+        refreshUclangdUpdate();
+        refreshAll();
+      }
+    }),
+    vscode.commands.registerCommand('uconnect.dismissUclangdUpdate', async () => {
+      const commit = uclangdUpdate?.remoteCommit;
+      if (!commit) return;
+      await context.globalState.update(UC_UPDATE_DISMISS_KEY, commit);
+      uclangdUpdate = null;
+      refreshAll();
+    }),
   );
+
+  // Check for a newer UClangd prebuilt once shortly after activation, then
+  // every 30 min — a single manifest fetch, so cheap enough to keep live.
+  setTimeout(() => refreshUclangdUpdate(), 3000);
+  const updateCheckTimer = setInterval(() => refreshUclangdUpdate(), 30 * 60 * 1000);
+  context.subscriptions.push({ dispose: () => clearInterval(updateCheckTimer) });
 
   // Quick fixes for unknown type names: "Add #include" (via clangd index)
   // and "Add forward declaration" (reconstructed from the defining header).
