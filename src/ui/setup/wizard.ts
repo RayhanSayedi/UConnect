@@ -661,14 +661,20 @@ export class SetupWizard {
       <div class="uc-card-head"><span class="uc-card-badge">Recommended</span><strong>Download prebuilt UClangd</strong></div>
       <div class="uc-card-desc">Prebuilt clangd + clangd-indexer matching UE 5.9 — installs to <code>${esc(homeRel(installDir))}</code>. ${dlAsset ? `Asset: ${esc(dlAsset)}` : 'No compatible prebuilt for this platform (e.g. glibc too old on Linux) — use the source build below.'}${platform.isLinux ? '<br>Linux binaries need <strong>glibc ≥ 2.39</strong> (Ubuntu 24.04+, Fedora 40+, Arch) — older distros must use the source build.' : ''}</div>
       ${managedActive ? '<div class="uc-card-status ok">✓ UClangd detected and selected</div>' : ''}
-      ${!managedActive && this.state.update?.available
+      ${this.state.update?.available
         ? `<div class="uc-card-status" style="color:var(--vscode-charts-blue,#3794ff)">⬆ Update available — remote build <code>${esc((this.state.update.remoteCommit ?? '').slice(0, 8))}</code>${this.state.update.remoteAt ? ` · ${esc(this.state.update.remoteAt.slice(0, 10))}` : ''}</div>`
         : ''}
-      ${!managedActive ? (this.state.busy === 'download'
-          ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
-          : dlAsset
-            ? `<div class="uc-card-btns"><button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>${this.state.update?.available ? 'Update &amp; Install' : 'Download &amp; Install'}</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
-            : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>') : ''}
+      ${managedActive
+        ? (this.state.update?.available
+            ? (this.state.busy === 'download'
+                ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
+                : `<div class="uc-card-btns"><button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>Update &amp; Install</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`)
+            : '')
+        : (this.state.busy === 'download'
+            ? `${oprogHtml}<div class="uc-card-status">Downloading…</div><div class="uc-card-btns"><button class="uc-btn" data-action="cancel-build">Cancel</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
+            : dlAsset
+              ? `<div class="uc-card-btns"><button class="uc-btn primary" data-action="download-uclangd"${busy ? ' disabled' : ''}>${this.state.update?.available ? 'Update &amp; Install' : 'Download &amp; Install'}</button><button class="uc-btn" data-action="open-release">Manual download (GitHub)</button></div>`
+              : '<div class="uc-card-status">Unavailable on this platform — use the source build below.</div>')}
     </div>`);
 
     // Card 2 — source build
