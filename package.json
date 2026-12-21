@@ -1,7 +1,7 @@
 {
   "name": "uconnect",
   "displayName": "UConnect",
-  "description": "Unreal Engine-focused development environment: engine discovery, UBT builds, and managed clangd C++ intelligence.",
+  "description": "All-in-one Unreal Engine C++ development for VS Code: engine discovery, UBT builds, and managed UClangd intelligence with UE-aware completion and quick fixes.",
   "version": "1.0.0",
   "publisher": "rayhansayedi",
   "license": "MIT",
