@@ -26,6 +26,21 @@
     "Linters",
     "Other"
   ],
+  "keywords": [
+    "unreal",
+    "unreal engine",
+    "ue5",
+    "ubt",
+    "unrealbuildtool",
+    "clangd",
+    "uclangd",
+    "c++",
+    "cpp",
+    "intellisense",
+    "code completion",
+    "game development",
+    "lsp"
+  ],
   "activationEvents": [
     "onStartupFinished"
   ],
