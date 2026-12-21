@@ -186,6 +186,13 @@ export async function resolveUclangdRelease(info: PlatformInfo): Promise<{ url: 
   throw new Error(`No prebuilt UClangd release found yet (${(lastErr as Error)?.message ?? 'unknown'}) — use the source build, or try again after CI publishes.`);
 }
 
+export interface InstallHooks {
+  /** Awaited right before bin/+lib/ merge into installDir — use to stop a
+      running clangd so overwriting its binaries doesn't hit ETXTBSY
+      (Linux) or file locks (Windows). */
+  onBeforeInstall?: () => void | Promise<void>;
+}
+
 /**
  * Download + install prebuilt UClangd into installDir (bin/+lib/ layout,
  * same as the source-build installer). Returns the binary paths.
@@ -196,6 +203,7 @@ export async function downloadUclangd(
   onProgress?: (msg: string) => void,
   onDlProgress?: (info: DownloadProgress) => void,
   signal?: AbortSignal,
+  hooks?: InstallHooks,
 ): Promise<UclangdDownloadResult> {
   const { url, tag, assetName } = await resolveUclangdRelease(info);
   log.info(`Downloading UClangd ${tag} asset ${assetName}`);
@@ -217,6 +225,7 @@ export async function downloadUclangd(
 
     // Archive layout: bin/clangd*, lib/clang/** — merge into installDir.
     fs.mkdirSync(installDir, { recursive: true });
+    await hooks?.onBeforeInstall?.();
     for (const part of ['bin', 'lib']) {
       const src = path.join(payload, part);
       if (fs.existsSync(src)) {
@@ -255,6 +264,7 @@ export async function installUclangdArchive(
   installDir: string,
   info: PlatformInfo,
   onProgress?: (msg: string) => void,
+  hooks?: InstallHooks,
 ): Promise<UclangdDownloadResult> {
   const staging = `${installDir}.local-${process.pid}`;
   fs.rmSync(staging, { recursive: true, force: true });
@@ -273,6 +283,7 @@ export async function installUclangdArchive(
     }
 
     fs.mkdirSync(installDir, { recursive: true });
+    await hooks?.onBeforeInstall?.();
     for (const part of ['bin', 'lib']) {
       const src = path.join(root, part);
       if (fs.existsSync(src)) {

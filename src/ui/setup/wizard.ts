@@ -24,6 +24,8 @@ export interface SetupDeps {
   refresh: () => Promise<void>;
   /** Restart clangd after a new backend is installed/configured. */
   restartClangd: () => Promise<void>;
+  /** Stop clangd before overwriting its binaries (ETXTBSY/file locks). */
+  stopClangd: () => Promise<void>;
 }
 
 interface WizardState {
@@ -196,14 +198,17 @@ export class SetupWizard {
           this.state.oprog = { pct: null, text: 'extract: archive…' };
           this.postOprog();
           this.postHtml();
+          let clangdStopped = false;
           try {
             const res = await installUclangdArchive(p, uclangdInstallDir(platform), platform,
-              (m) => { this.state.oprog = { pct: null, text: m }; this.postOprog(); });
+              (m) => { this.state.oprog = { pct: null, text: m }; this.postOprog(); },
+              { onBeforeInstall: async () => { clangdStopped = true; await this.deps.stopClangd(); } });
             await vscode.workspace.getConfiguration('uconnect').update('uclangdPath', res.clangdPath, vscode.ConfigurationTarget.Global);
             this.state.notice = `Installed from ${path.basename(p)} → ${homeRel(res.clangdPath)}`;
           } catch (e) {
             this.state.notice = `Archive install failed: ${e instanceof Error ? e.message : e}`;
           } finally {
+            if (clangdStopped) await this.deps.restartClangd().catch(() => undefined);
             this.state.busy = 'idle';
             this.state.oprog = null;
             this.postOprog();
@@ -384,14 +389,17 @@ export class SetupWizard {
       this.setOprog(info.pct, parts.join(' · '));
     };
 
+    let clangdStopped = false;
     try {
-      const result = await downloadUclangd(platform, installDir, push, onDl, this.buildAbort?.signal);
+      const result = await downloadUclangd(platform, installDir, push, onDl, this.buildAbort?.signal,
+        { onBeforeInstall: async () => { clangdStopped = true; await this.deps.stopClangd(); } });
       this.state.notice = `UClangd ${result.tag} installed: ${result.clangdPath}`;
       await this.finishSetup();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.state.notice = msg === 'cancelled' ? 'Download cancelled.' : `Download failed: ${msg}`;
       log.error('uclangd download failed', e);
+      if (clangdStopped) await this.deps.restartClangd().catch(() => undefined);
     } finally {
       this.state.busy = 'idle';
       this.buildAbort = null;
@@ -467,6 +475,7 @@ export class SetupWizard {
       }
     };
 
+    let clangdStopped = false;
     try {
       const result = await buildUclangd(platform, {
         srcDir: existing,
@@ -475,6 +484,7 @@ export class SetupWizard {
         cxx,
         engineRoot,
         signal: this.buildAbort.signal,
+        onBeforeInstall: async () => { clangdStopped = true; await this.deps.stopClangd(); },
       }, push);
       this.state.notice = `UClangd built: ${result.clangdPath}`;
       // Ask about the (large) build cache before finishing — deleting it
@@ -498,6 +508,7 @@ export class SetupWizard {
       const msg = e instanceof Error ? e.message : String(e);
       this.state.notice = msg === 'cancelled' ? 'Build cancelled — re-run to resume.' : `Build failed: ${msg}`;
       log.error('uclangd build failed', e);
+      if (clangdStopped) await this.deps.restartClangd().catch(() => undefined);
     } finally {
       this.state.busy = 'idle';
       this.buildAbort = null;

@@ -670,6 +670,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         engine: snap.engine,
       });
     },
+    stopClangd: async () => {
+      await clangdManager.stop();
+    },
   });
   context.subscriptions.push(
     vscode.commands.registerCommand('uconnect.openSetup', () => {
@@ -679,40 +682,55 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // dismiss the notice for this remote commit only.
     vscode.commands.registerCommand('uconnect.updateUclangd', async () => {
       if (uclangdUpdateBusy) return;
+      // A running clangd-indexer locks its binary in the same install dir.
+      if (engineIndexProgress) {
+        vscode.window.showWarningMessage(
+          'UConnect: an engine index build is running — pause or stop it before updating UClangd.');
+        return;
+      }
       uclangdUpdateBusy = true;
       actionBusy.add('uclangd-update');
       refreshAll();
       const platform = getPlatform();
       const abort = new AbortController();
+      let clangdStopped = false;
+      let resultTag: string | null = null;
+      let failure: string | null = null;
       try {
-        const result = await vscode.window.withProgress(
+        resultTag = await vscode.window.withProgress(
           { location: vscode.ProgressLocation.Notification, title: 'UConnect: updating UClangd', cancellable: true },
           async (progress, token) => {
             token.onCancellationRequested(() => abort.abort());
-            return downloadUclangd(platform, uclangdInstallDir(platform),
-              (m) => progress.report({ message: m }), undefined, abort.signal);
+            const result = await downloadUclangd(platform, uclangdInstallDir(platform),
+              (m) => progress.report({ message: m }), undefined, abort.signal,
+              { onBeforeInstall: async () => { clangdStopped = true; await clangdManager.stop(); } });
+            return result.tag;
           },
         );
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+        if (failure !== 'cancelled') logger.error('uclangd update failed', e);
+      }
+      // clangd was stopped only for the bin/+lib/ merge — bring it back
+      // whether the install succeeded, failed, or was cancelled.
+      if (clangdStopped) {
         const snap = snapshot;
         if (snap?.clangd) {
           await clangdManager.restart({
             clangd: snap.clangd, config: getConfig(), compDb: snap.compDb, engine: snap.engine,
-          });
+          }).catch((err) => logger.warn('clangd restart after UClangd update failed', err));
         }
-        await refresh();
-        vscode.window.showInformationMessage(`UConnect: UClangd updated (${result.tag}).`);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        if (msg !== 'cancelled') {
-          logger.error('uclangd update failed', e);
-          vscode.window.showErrorMessage(`UConnect: UClangd update failed — ${msg}`);
-        }
-      } finally {
-        uclangdUpdateBusy = false;
-        actionBusy.delete('uclangd-update');
-        refreshUclangdUpdate();
-        refreshAll();
       }
+      if (resultTag) {
+        await refresh().catch(() => undefined);
+        vscode.window.showInformationMessage(`UConnect: UClangd updated (${resultTag}).`);
+      } else if (failure && failure !== 'cancelled') {
+        vscode.window.showErrorMessage(`UConnect: UClangd update failed — ${failure}`);
+      }
+      uclangdUpdateBusy = false;
+      actionBusy.delete('uclangd-update');
+      refreshUclangdUpdate();
+      refreshAll();
     }),
     vscode.commands.registerCommand('uconnect.dismissUclangdUpdate', async () => {
       const commit = uclangdUpdate?.remoteCommit;

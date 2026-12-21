@@ -34,6 +34,9 @@ export interface BuildOptions {
   /** Engine root — used to find UE's bundled Python for the LLVM build. */
   engineRoot?: string | null;
   signal?: AbortSignal;
+  /** Awaited right before binaries are copied into installDir — use to stop
+      a running clangd so the install doesn't hit ETXTBSY/file locks. */
+  onBeforeInstall?: () => void | Promise<void>;
 }
 
 export interface BuildResult {
@@ -242,6 +245,7 @@ export async function buildUclangd(
   // (stddef.h, stdint.h, …) every TU parses with a broken builtin-header
   // environment and UE types silently degrade.
   onProgress?.('install: copying binaries…');
+  await opts.onBeforeInstall?.();
   const binDir = path.join(installDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   const clangdSrc = path.join(buildDir, 'bin', `clangd${platform.exeSuffix}`);
