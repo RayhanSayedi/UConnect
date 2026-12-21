@@ -257,9 +257,6 @@ export class UConnectDashboardProvider implements vscode.WebviewViewProvider {
       case 'open-settings':
         await vscode.commands.executeCommand('uconnect.openExtensionSettings');
         return;
-      case 'uclangd-update':
-        await vscode.commands.executeCommand('uconnect.updateUclangd');
-        return;
       case 'uclangd-update-dismiss':
         await vscode.commands.executeCommand('uconnect.dismissUclangdUpdate');
         return;
@@ -503,7 +500,7 @@ function render() {
       '<span class="uc-update-text">UClangd update available' +
         (u.remoteCommit ? ' — <code>' + esc(u.remoteCommit.slice(0, 8)) + '</code>' : '') +
         (u.remoteAt ? ' · ' + esc(u.remoteAt.slice(0, 10)) : '') + '</span>' +
-      btn('uclangd-update', 'cloud-download', 'Update &amp; Install', 'Download and install the latest UClangd prebuilt, then restart clangd') +
+      btn('open-setup', 'cloud-download', 'Update', 'Open UConnect Setup — the UClangd update installs from there') +
       '<button class="uc-update-x" data-action="uclangd-update-dismiss" title="Dismiss">×</button>' +
     '</div>';
   }

@@ -22,7 +22,7 @@ import { registerCommands } from './ui/commands';
 import { UhtService } from './unreal/uhtRunner';
 import { ClassWizard } from './ui/classWizard';
 import { registerQuickFix } from './unreal/quickFix';
-import { checkUclangdUpdate, downloadUclangd } from './uclangd/binary';
+import { checkUclangdUpdate } from './uclangd/binary';
 import { uclangdInstallDir } from './uclangd/build/runner';
 import { checkRequirements, RequirementCheck } from './toolchain/requirements';
 import { probeToolVersion } from './clangd/discovery';
@@ -130,7 +130,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // UClangd update banner state — null unless a newer prebuilt exists and
   // the user hasn't dismissed this remote commit.
   let uclangdUpdate: { remoteCommit?: string; remoteAt?: string } | null = null;
-  let uclangdUpdateBusy = false;
   const UC_UPDATE_DISMISS_KEY = 'uconnect.uclangdUpdateDismissed';
 
   const resolveIndexerPath = () =>
@@ -678,60 +677,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('uconnect.openSetup', () => {
       setupWizard.show();
     }),
-    // Dashboard banner actions: install the newer prebuilt in place, or
-    // dismiss the notice for this remote commit only.
-    vscode.commands.registerCommand('uconnect.updateUclangd', async () => {
-      if (uclangdUpdateBusy) return;
-      // A running clangd-indexer locks its binary in the same install dir.
-      if (engineIndexProgress) {
-        vscode.window.showWarningMessage(
-          'UConnect: an engine index build is running — pause or stop it before updating UClangd.');
-        return;
-      }
-      uclangdUpdateBusy = true;
-      actionBusy.add('uclangd-update');
-      refreshAll();
-      const platform = getPlatform();
-      const abort = new AbortController();
-      let clangdStopped = false;
-      let resultTag: string | null = null;
-      let failure: string | null = null;
-      try {
-        resultTag = await vscode.window.withProgress(
-          { location: vscode.ProgressLocation.Notification, title: 'UConnect: updating UClangd', cancellable: true },
-          async (progress, token) => {
-            token.onCancellationRequested(() => abort.abort());
-            const result = await downloadUclangd(platform, uclangdInstallDir(platform),
-              (m) => progress.report({ message: m }), undefined, abort.signal,
-              { onBeforeInstall: async () => { clangdStopped = true; await clangdManager.stop(); } });
-            return result.tag;
-          },
-        );
-      } catch (e) {
-        failure = e instanceof Error ? e.message : String(e);
-        if (failure !== 'cancelled') logger.error('uclangd update failed', e);
-      }
-      // clangd was stopped only for the bin/+lib/ merge — bring it back
-      // whether the install succeeded, failed, or was cancelled.
-      if (clangdStopped) {
-        const snap = snapshot;
-        if (snap?.clangd) {
-          await clangdManager.restart({
-            clangd: snap.clangd, config: getConfig(), compDb: snap.compDb, engine: snap.engine,
-          }).catch((err) => logger.warn('clangd restart after UClangd update failed', err));
-        }
-      }
-      if (resultTag) {
-        await refresh().catch(() => undefined);
-        vscode.window.showInformationMessage(`UConnect: UClangd updated (${resultTag}).`);
-      } else if (failure && failure !== 'cancelled') {
-        vscode.window.showErrorMessage(`UConnect: UClangd update failed — ${failure}`);
-      }
-      uclangdUpdateBusy = false;
-      actionBusy.delete('uclangd-update');
-      refreshUclangdUpdate();
-      refreshAll();
-    }),
+    // Dashboard banner dismiss — hides the notice for this remote commit
+    // only; a newer build re-notifies. The banner's Update button routes
+    // to the setup wizard, which owns the install flow.
     vscode.commands.registerCommand('uconnect.dismissUclangdUpdate', async () => {
       const commit = uclangdUpdate?.remoteCommit;
       if (!commit) return;

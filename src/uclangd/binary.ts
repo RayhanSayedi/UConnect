@@ -194,6 +194,36 @@ export interface InstallHooks {
 }
 
 /**
+ * Merge an extracted payload's bin/+lib/ into installDir. Each top-level
+ * dir is swapped aside before the new one moves in — a running clangd
+ * locks its binary (ETXTBSY on Linux, file lock on Windows), and renaming
+ * the old dir away first makes the install immune to in-use binaries.
+ * The old dir is removed best-effort afterwards.
+ */
+async function installPayload(root: string, installDir: string, hooks?: InstallHooks): Promise<void> {
+  fs.mkdirSync(installDir, { recursive: true });
+  await hooks?.onBeforeInstall?.();
+  for (const part of ['bin', 'lib']) {
+    const src = path.join(root, part);
+    if (!fs.existsSync(src)) continue;
+    const dst = path.join(installDir, part);
+    let oldDir = `${dst}.uc-old`;
+    try { fs.rmSync(oldDir, { recursive: true, force: true }); } catch { /* locked leftovers */ }
+    if (fs.existsSync(oldDir)) oldDir = `${oldDir}-${process.pid}`;
+    const hadOld = fs.existsSync(dst);
+    if (hadOld) fs.renameSync(dst, oldDir);
+    try {
+      try { fs.renameSync(src, dst); }
+      catch { fs.cpSync(src, dst, { recursive: true }); } // cross-device fallback
+    } catch (e) {
+      if (hadOld) { try { fs.renameSync(oldDir, dst); } catch { /* oldDir left behind */ } }
+      throw e;
+    }
+    if (hadOld) { try { fs.rmSync(oldDir, { recursive: true, force: true }); } catch { /* binaries still running */ } }
+  }
+}
+
+/**
  * Download + install prebuilt UClangd into installDir (bin/+lib/ layout,
  * same as the source-build installer). Returns the binary paths.
  */
@@ -223,15 +253,8 @@ export async function downloadUclangd(
     const payload = path.join(staging, 'payload');
     await extract(archive, payload);
 
-    // Archive layout: bin/clangd*, lib/clang/** — merge into installDir.
-    fs.mkdirSync(installDir, { recursive: true });
-    await hooks?.onBeforeInstall?.();
-    for (const part of ['bin', 'lib']) {
-      const src = path.join(payload, part);
-      if (fs.existsSync(src)) {
-        fs.cpSync(src, path.join(installDir, part), { recursive: true });
-      }
-    }
+    // Archive layout: bin/clangd*, lib/clang/** — swap into installDir.
+    await installPayload(payload, installDir, hooks);
     const suffix = info.exeSuffix;
     const clangdPath = path.join(installDir, 'bin', `clangd${suffix}`);
     if (!fs.existsSync(clangdPath)) throw new Error(`clangd binary missing after install (${clangdPath})`);
@@ -282,14 +305,7 @@ export async function installUclangdArchive(
       if (withBin) root = path.join(root, withBin.name);
     }
 
-    fs.mkdirSync(installDir, { recursive: true });
-    await hooks?.onBeforeInstall?.();
-    for (const part of ['bin', 'lib']) {
-      const src = path.join(root, part);
-      if (fs.existsSync(src)) {
-        fs.cpSync(src, path.join(installDir, part), { recursive: true });
-      }
-    }
+    await installPayload(root, installDir, hooks);
     const suffix = info.exeSuffix;
     const clangdPath = path.join(installDir, 'bin', `clangd${suffix}`);
     if (!fs.existsSync(clangdPath)) {
