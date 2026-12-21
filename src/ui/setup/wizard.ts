@@ -362,6 +362,15 @@ export class SetupWizard {
 
   private async startDownload(): Promise<void> {
     if (this.state.busy !== 'idle') return;
+    // A running engine-index build spawns clangd-indexer from the same
+    // install dir — updating mid-build could mix indexer versions across
+    // shards. Paused builds have no live indexer, so they're safe.
+    const eib = this.deps.getState().engineIndexBuilding;
+    if (eib && !eib.paused) {
+      this.state.notice = 'Engine index build in progress — pause or stop it in the dashboard before updating UClangd.';
+      this.postHtml();
+      return;
+    }
     const platform = getPlatform();
     const installDir = uclangdInstallDir(platform);
 
